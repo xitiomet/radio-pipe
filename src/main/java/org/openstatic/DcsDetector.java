@@ -241,6 +241,15 @@ public final class DcsDetector {
             foundCode = extractCode(this.shiftRegister, true);
             if (foundCode >= 0) {
                 foundPolarity = 1;
+                if (this.targetCode == null) {
+                    // Every inverted DCS word is a rotation of another code's normal word (e.g. 023N == 047I),
+                    // so which one we lock onto depends on bit alignment. Report the normal-polarity alias, as radios do.
+                    int normalAlias = findNormalRotation(this.shiftRegister);
+                    if (normalAlias >= 0) {
+                        foundCode = normalAlias;
+                        foundPolarity = 0;
+                    }
+                }
             }
         }
 
@@ -307,6 +316,17 @@ public final class DcsDetector {
             return -1;
         }
         return code;
+    }
+
+    private int findNormalRotation(int codeword) {
+        for (int rotation = 1; rotation < CODEWORD_BITS; rotation++) {
+            int rotated = ((codeword >>> rotation) | (codeword << (CODEWORD_BITS - rotation))) & CODEWORD_MASK;
+            int code = extractCode(rotated, false);
+            if (code >= 0) {
+                return code;
+            }
+        }
+        return NO_CODE;
     }
 
     private boolean isGateOpen() {
