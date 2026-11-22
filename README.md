@@ -14,7 +14,7 @@ For those concerned that this project is coded in Java, the application does not
 * Can emit gated audio to stdout as WAV clips or raw PCM (`--stdout` / `--stdout-raw`)
 * Can play gated audio directly to a selected hardware output device (`--output-dev`, `--output-devs`)
 * Can launch one or more pipe commands and stream output audio to each command stdin (`--pipe-output` / `--pipe-output-raw`)
-* Can publish real-time recorder events over simple JSON WebSocket (`--api-websocket host:port`) allowing you to trigger other applications or detect unknown DCS/CTCSS tones. The same port serves a built-in web dashboard (`http://host:port/`) with gate states, VU meters, and a **Listen** button for live in-browser audio (gated output or raw input).
+* Can publish real-time recorder events over simple JSON WebSocket (`--api-websocket host:port`) allowing you to trigger other applications or detect unknown DCS/CTCSS tones. The same port serves a built-in web dashboard (`http://host:port/`) with gate states, VU meters, a **Listen** button for live in-browser audio (gated output or raw input), and live controls for gain, auto gain, voice filter, de-emphasis and silence threshold.
 * Writes date-organized clips with stream metadata and timestamped filenames
 * Supports post-write automation hooks (`--on-write`) for conversion/upload workflows
 * Includes PHP tools for browsing recordings and managing RTL-SDR pipelines

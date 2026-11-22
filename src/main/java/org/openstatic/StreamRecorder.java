@@ -47,6 +47,7 @@ public class StreamRecorder {
     private static final long STDOUT_READ_POLL_MILLIS = 20L;
     private static final long DEFAULT_STDOUT_PAD_DELAY_MILLIS = 500L;
     private static final long DEFAULT_INPUT_DEJITTER_MILLIS = 250L;
+    private static final long INPUT_STALL_STATUS_GRACE_MILLIS = 500L;
     private static final double INPUT_BACKLOG_TRIM_TRIGGER_MULTIPLIER = 4.0;
     private static final double INPUT_BACKLOG_TRIM_TARGET_MULTIPLIER = 1.5;
     private static final double INPUT_BACKLOG_HARDCAP_MULTIPLIER = 8.0;
@@ -61,7 +62,6 @@ public class StreamRecorder {
     private final boolean stdinRawMode;
     private final AudioFormat stdinRawFormat;
     private final Path baseDir;
-    private final double silenceThresholdDb;
     private final double silenceDurationSeconds;
     private final RmsGate rmsGate;
     private final float outputSampleRate;
@@ -220,7 +220,6 @@ public class StreamRecorder {
         this.stdinRawMode = stdinRawMode;
         this.stdinRawFormat = stdinRawFormat;
         this.baseDir = baseDir;
-        this.silenceThresholdDb = silenceThresholdDb;
         this.silenceDurationSeconds = silenceDurationSeconds;
         this.rmsGate = new RmsGate(silenceThresholdDb);
         this.outputSampleRate = outputSampleRate;
@@ -485,6 +484,24 @@ public class StreamRecorder {
 
     public void setDeemphasisEnabled(boolean enabled) {
         this.deemphasisEnabled = enabled;
+    }
+
+    public double getDeemphasisTau() {
+        return this.deemphasisTau;
+    }
+
+    public double getSilenceThresholdDb() {
+        return this.rmsGate.getThresholdDb();
+    }
+
+    public void setSilenceThresholdDb(double thresholdDb) {
+        if (!Double.isFinite(thresholdDb)) {
+            throw new IllegalArgumentException("silence threshold must be a finite numeric value in dB");
+        }
+        if (thresholdDb < -200.0 || thresholdDb > 0.0) {
+            throw new IllegalArgumentException("silence threshold must be between -200 and 0 dB");
+        }
+        this.rmsGate.setThresholdDb(thresholdDb);
     }
 
     private boolean canWriteRecordings() {
@@ -814,7 +831,7 @@ public class StreamRecorder {
                             activeOutputFormat.getChannels(),
                             activeOutputFormat.getSampleSizeInBits(),
                         activeOutputFormat.isBigEndian() ? "big" : "little",
-                            silenceThresholdDb,
+                            this.rmsGate.getThresholdDb(),
                             silenceDurationSeconds));
             logDcsConfiguration();
             logCtcssConfiguration();
@@ -867,12 +884,11 @@ public class StreamRecorder {
         String lastUngatedDcsLabel = null;
         String lastUngatedDcsPolarity = null;
         long nextStatusEmitNanos = statusClockNanos + TimeUnit.MILLISECONDS.toNanos(250L);
-        DeemphasisFilter deemphasisFilter = this.deemphasisEnabled
-            ? DeemphasisFilter.forFormat(processingFormat, this.deemphasisTau)
-            : null;
-        VoiceBandPassFilter voiceBandPassFilter = this.voiceFilterEnabled
-            ? VoiceBandPassFilter.forFormat(processingFormat)
-            : null;
+        long lastInputDataNanos = statusClockNanos;
+        long inputStallStatusGraceNanos = TimeUnit.MILLISECONDS.toNanos(INPUT_STALL_STATUS_GRACE_MILLIS);
+        DeemphasisFilter deemphasisFilter = null;
+        double deemphasisFilterTau = Double.NaN;
+        VoiceBandPassFilter voiceBandPassFilter = null;
 
         int padFramesPerTick = Math.max(1, (int) Math.round((STDOUT_READ_POLL_MILLIS / 1000.0) * frameRate));
         int ioChunkBytes = Math.max(frameSize, padFramesPerTick * frameSize);
@@ -1094,16 +1110,26 @@ public class StreamRecorder {
                             silentFrames = 0;
                         }
                     }
-                    statusOutputDb = -100.0;
-                    statusRmsDb = -100.0;
-                    statusRmsGateOpen = false;
-                    statusRmsGateSinceNanos = System.nanoTime();
-                    statusGateOpen = false;
-                    statusGateReason = "silence";
-                    statusGateSinceNanos = statusRmsGateSinceNanos;
-                    statusAudioDetected = false;
-                    statusAudioDetectedSinceNanos = statusRmsGateSinceNanos;
+                    // Live sources (e.g. MP3 decoders delivering ~26 ms frames) routinely leave the buffer empty
+                    // for a poll tick between chunks; only report silence once input has genuinely stalled.
                     long idleNowNanos = System.nanoTime();
+                    if (idleNowNanos - lastInputDataNanos >= inputStallStatusGraceNanos) {
+                        statusOutputDb = -100.0;
+                        statusRmsDb = -100.0;
+                        if (statusRmsGateOpen) {
+                            statusRmsGateOpen = false;
+                            statusRmsGateSinceNanos = idleNowNanos;
+                        }
+                        if (statusGateOpen || !"silence".equals(statusGateReason)) {
+                            statusGateSinceNanos = idleNowNanos;
+                        }
+                        statusGateOpen = false;
+                        statusGateReason = "silence";
+                        if (statusAudioDetected) {
+                            statusAudioDetected = false;
+                            statusAudioDetectedSinceNanos = idleNowNanos;
+                        }
+                    }
                     nextStatusEmitNanos = publishStatusIfDue(
                             idleNowNanos,
                             nextStatusEmitNanos,
@@ -1135,6 +1161,7 @@ public class StreamRecorder {
                 }
 
                 long nowNanos = System.nanoTime();
+                lastInputDataNanos = nowNanos;
                 ApiWebSocketServer audioMonitor = this.apiWebSocketServer;
                 if (audioMonitor != null) {
                     // Filters and gain below modify currentBuffer in place, so tap the raw input first.
@@ -1254,6 +1281,18 @@ public class StreamRecorder {
                 }
                 if (includeFrameInClip) {
                     double gainReferenceRmsDb = currentRmsDb;
+                    // Filters are (re)built here so websocket toggles take effect without restarting the stream.
+                    if (!this.deemphasisEnabled) {
+                        deemphasisFilter = null;
+                    } else if (deemphasisFilter == null || this.deemphasisTau != deemphasisFilterTau) {
+                        deemphasisFilterTau = this.deemphasisTau;
+                        deemphasisFilter = DeemphasisFilter.forFormat(processingFormat, deemphasisFilterTau);
+                    }
+                    if (!this.voiceFilterEnabled) {
+                        voiceBandPassFilter = null;
+                    } else if (voiceBandPassFilter == null) {
+                        voiceBandPassFilter = VoiceBandPassFilter.forFormat(processingFormat);
+                    }
                     if (gateAllowsAudio && deemphasisFilter != null) {
                         deemphasisFilter.processInPlace(currentBuffer, n, processingFormat);
                     }
@@ -2667,7 +2706,14 @@ public class StreamRecorder {
                 "audioDetectedSeconds", audioDetectedSecondsValue,
                 "audioReason", audioReasonValue,
                 "inputBytesPerSecond", inputBytesPerSecond,
-                "inputBufferSizeBytes", inputBufferSizeBytes);
+                "inputBufferSizeBytes", inputBufferSizeBytes,
+                "silenceThresholdDb", Math.round(this.rmsGate.getThresholdDb() * 10.0) / 10.0,
+                "gainDb", Math.round(this.outputGainDb * 10.0) / 10.0,
+                "autoGain", this.autoGainEnabled,
+                "autoGainDb", this.autoGainEnabled ? Math.round(this.smoothedAutoGainDb * 10.0) / 10.0 : 0.0,
+                "voiceFilter", this.voiceFilterEnabled,
+                "deemphasis", this.deemphasisEnabled,
+                "deemphasisTau", Math.round(this.deemphasisTau * 1.0e6 * 1000.0) / 1000.0);
         return nowNanos + TimeUnit.MILLISECONDS.toNanos(250L);
     }
 

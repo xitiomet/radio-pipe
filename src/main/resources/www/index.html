@@ -75,6 +75,37 @@
   .meter canvas { display: block; width: 100%; aspect-ratio: 2 / 1; border-radius: 6px; }
   .stale .meter canvas, .stale .gates { opacity: .45; }
 
+  .controls {
+    margin-top: 16px; background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 10px;
+    padding: 14px 16px; display: flex; flex-wrap: wrap; gap: 16px 32px;
+  }
+  .stale .controls { opacity: .45; pointer-events: none; }
+  .controls h2 {
+    flex: 1 1 100%; margin: 0; display: flex; justify-content: space-between; gap: 12px;
+    font-size: 12px; font-weight: 400; letter-spacing: .1em; text-transform: uppercase; color: var(--muted);
+  }
+  #controlError { color: var(--closed); text-transform: none; letter-spacing: 0; }
+  .toggles { flex: 1 1 220px; display: flex; flex-direction: column; gap: 12px; }
+  .switch { display: flex; align-items: center; gap: 12px; cursor: pointer; user-select: none; }
+  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .switch .track {
+    flex: 0 0 auto; position: relative; width: 40px; height: 22px; border-radius: 999px;
+    background: var(--off); transition: background .15s;
+  }
+  .switch .track::after {
+    content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%;
+    background: #fff; transition: transform .15s;
+  }
+  .switch input:checked + .track { background: var(--open); }
+  .switch input:checked + .track::after { transform: translateX(18px); }
+  .switch input:focus-visible + .track { outline: 2px solid var(--warn); outline-offset: 2px; }
+  .switch small { color: var(--muted); font-family: ui-monospace, Consolas, monospace; margin-left: 6px; }
+  .sliders { flex: 2 1 320px; display: flex; flex-direction: column; gap: 14px; }
+  .slider-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 4px; }
+  .slider-head .meter-value { font-size: 16px; white-space: nowrap; }
+  .sliders input[type=range] { width: 100%; accent-color: var(--open); }
+  #thresholdSlider { accent-color: #4aa3ff; }
+
   .listen {
     background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 10px;
     padding: 12px 16px; margin-bottom: 20px;
@@ -173,6 +204,45 @@
     </div>
   </section>
 
+  <section class="controls" id="controls">
+    <h2><span>Processing</span><span id="controlError"></span></h2>
+    <div class="toggles">
+      <label class="switch">
+        <input type="checkbox" data-command="setAutoGain" data-field="autoGain">
+        <span class="track"></span>
+        <span>Auto gain<small id="autoGainInfo"></small></span>
+      </label>
+      <label class="switch">
+        <input type="checkbox" data-command="setVoiceFilter" data-field="voiceFilter">
+        <span class="track"></span>
+        <span>Voice filter<small>300&ndash;3400 Hz</small></span>
+      </label>
+      <label class="switch">
+        <input type="checkbox" data-command="setDeemphasis" data-field="deemphasis">
+        <span class="track"></span>
+        <span>De-emphasis<small id="deemphasisInfo"></small></span>
+      </label>
+    </div>
+    <div class="sliders">
+      <div>
+        <div class="slider-head">
+          <span class="meter-title">Gain <code>gainDb</code></span>
+          <span class="meter-value" id="gainValue">&mdash;</span>
+        </div>
+        <input type="range" id="gainSlider" min="-60" max="60" step="0.5" value="0"
+               data-command="setGain" data-field="gainDb" aria-label="Gain in dB">
+      </div>
+      <div>
+        <div class="slider-head">
+          <span class="meter-title">Silence threshold <code>silenceThresholdDb</code></span>
+          <span class="meter-value" id="thresholdValue">&mdash;</span>
+        </div>
+        <input type="range" id="thresholdSlider" min="-90" max="0" step="0.5" value="-50"
+               data-command="setSilenceThreshold" data-field="silenceThresholdDb" aria-label="Silence threshold in dB">
+      </div>
+    </div>
+  </section>
+
   <footer>
     <span id="wsUrl"></span>
     <span id="procInfo"></span>
@@ -243,6 +313,8 @@
       } else if (data && data.event === 'commandResponse' && data.command === 'listen' && data.error) {
         stopListening();
         listenInfo.textContent = data.error;
+      } else if (data && data.event === 'commandResponse') {
+        applyCommandResponse(data);
       }
     };
     socket.onclose = function () {
@@ -449,6 +521,98 @@
     document.getElementById('outputDbValue').textContent = fmtDb(s.outputDb);
     meters.rms.target = s.rmsDb;
     meters.output.target = s.outputDb;
+    applyControls(s);
+  }
+
+  // ---- Processing controls ------------------------------------------------
+  var CONTROL_HOLD_MS = 1500;      // ignore status echoes this long after local edits
+  var SLIDER_SEND_INTERVAL_MS = 120;
+  var controlEls = Array.prototype.slice.call(document.querySelectorAll('#controls [data-command]'));
+  var controlError = document.getElementById('controlError');
+
+  function fmtSignedDb(db) {
+    return (db > 0 ? '+' : '') + db.toFixed(1) + ' dB';
+  }
+
+  function sliderDisplayValue(id) {
+    var el = document.getElementById(id);
+    // A slider clamps out-of-range server values (e.g. --threshold -190), so prefer the reported value.
+    var held = performance.now() - el.lastUserAt < CONTROL_HOLD_MS;
+    return !held && typeof el.reportedValue === 'number' ? el.reportedValue : parseFloat(el.value);
+  }
+
+  function renderSliderLabels() {
+    var gain = sliderDisplayValue('gainSlider');
+    var threshold = sliderDisplayValue('thresholdSlider');
+    document.getElementById('gainValue').textContent = fmtSignedDb(gain);
+    document.getElementById('thresholdValue').textContent = threshold.toFixed(1) + ' dB';
+    meters.rms.threshold = threshold;
+  }
+
+  function sendCommand(command, value) {
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ command: command, value: value }));
+    }
+  }
+
+  function sendSlider(el) {
+    clearTimeout(el.sendTimer);
+    el.sendTimer = null;
+    el.lastSentAt = performance.now();
+    sendCommand(el.dataset.command, parseFloat(el.value));
+  }
+
+  controlEls.forEach(function (el) {
+    el.lastUserAt = 0;
+    if (el.type === 'checkbox') {
+      el.addEventListener('change', function () {
+        el.lastUserAt = performance.now();
+        controlError.textContent = '';
+        sendCommand(el.dataset.command, el.checked);
+      });
+      return;
+    }
+    el.addEventListener('input', function () {
+      var now = performance.now();
+      el.lastUserAt = now;
+      controlError.textContent = '';
+      renderSliderLabels();
+      if (el.sendTimer) return;
+      var wait = Math.max(0, SLIDER_SEND_INTERVAL_MS - (now - (el.lastSentAt || 0)));
+      el.sendTimer = setTimeout(function () { sendSlider(el); }, wait);
+    });
+    el.addEventListener('change', function () {
+      el.lastUserAt = performance.now();
+      sendSlider(el);
+    });
+  });
+
+  function applyControls(s) {
+    var now = performance.now();
+    controlEls.forEach(function (el) {
+      var value = s[el.dataset.field];
+      if (value === undefined || value === null || now - el.lastUserAt < CONTROL_HOLD_MS) return;
+      if (el.type === 'checkbox') {
+        el.checked = !!value;
+      } else {
+        el.value = value;
+        el.reportedValue = value;
+      }
+    });
+    renderSliderLabels();
+    document.getElementById('autoGainInfo').textContent =
+      s.autoGain && typeof s.autoGainDb === 'number' ? fmtSignedDb(s.autoGainDb) : '';
+    document.getElementById('deemphasisInfo').textContent =
+      typeof s.deemphasisTau === 'number' ? '\u03c4 ' + Math.round(s.deemphasisTau) + ' \u00b5s' : '';
+  }
+
+  function applyCommandResponse(r) {
+    var el = controlEls.filter(function (c) { return c.dataset.command === r.command; })[0];
+    if (!el) return;
+    if (r.error) {
+      controlError.textContent = r.command + ': ' + r.error;
+      el.lastUserAt = 0;  // let the next status packet restore the real value
+    }
   }
 
   // ---- VU meters ----------------------------------------------------------
@@ -557,6 +721,24 @@
     ctx.fillText('VU', w - fontPx, h - fontPx * 2.4);
     ctx.font = '500 ' + Math.round(fontPx * 0.85) + 'px system-ui, sans-serif';
     ctx.fillText('dBFS', w - fontPx, h - fontPx * 1.1);
+
+    // Silence-threshold marker (input meter only)
+    if (typeof m.threshold === 'number' && isFinite(m.threshold)) {
+      var ta = angleOf(m.threshold);
+      ctx.strokeStyle = '#1e6fd9';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ta) * (r - 14), cy + Math.sin(ta) * (r - 14));
+      ctx.lineTo(cx + Math.cos(ta) * (r + 14), cy + Math.sin(ta) * (r + 14));
+      ctx.stroke();
+      ctx.fillStyle = '#1e6fd9';
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ta) * (r - 14), cy + Math.sin(ta) * (r - 14));
+      ctx.lineTo(cx + Math.cos(ta - 0.03) * (r - 22), cy + Math.sin(ta - 0.03) * (r - 22));
+      ctx.lineTo(cx + Math.cos(ta + 0.03) * (r - 22), cy + Math.sin(ta + 0.03) * (r - 22));
+      ctx.closePath();
+      ctx.fill();
+    }
 
     // Peak-hold marker
     if (m.peak > METER_MIN_DB + 0.5) {

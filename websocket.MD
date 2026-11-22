@@ -2,7 +2,7 @@
 
 When `--api-websocket host:port` is provided, Radio Pipe starts an embedded WebSocket server and publishes real-time JSON event messages.
 
-The same port also answers plain HTTP `GET` requests and serves a built-in web dashboard, so you can open `http://host:port/` in a browser to see the stream name, gate states (overall, DCS, CTCSS, RMS) and VU meters for `rmsDb` and `outputDb`. The dashboard also has a **Listen** control that plays the live audio in the browser (see [Live audio](#live-audio)).
+The same port also answers plain HTTP `GET` requests and serves a built-in web dashboard, so you can open `http://host:port/` in a browser to see the stream name, gate states (overall, DCS, CTCSS, RMS) and VU meters for `rmsDb` and `outputDb`. The dashboard also has a **Listen** control that plays the live audio in the browser (see [Live audio](#live-audio)), and a **Processing** card with switches for auto gain, voice filter and de-emphasis plus sliders for gain and silence threshold (these send the [commands](#commands) below and stay in sync via `status`).
 
 ## Enable
 
@@ -133,7 +133,7 @@ Examples:
 ### Status (every 250ms)
 
 ```json
-{"event":"status","streamName":"dev0","source":"stdin:44100,s16le,2","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400123,"dcsGateEnabled":false,"dcs":"073","dcsPolarity":"normal","dcsGate":"open","ctcssGateEnabled":true,"ctcss":"100.0","ctcssGate":"open","rmsGate":"closed","rmsDb":-15.3,"outputDb":-100.0,"gate":"closed","gateReason":"silence","gateSeconds":1.002,"audioDetected":false,"audioDetectedSeconds":1.002,"audioReason":[]}
+{"event":"status","streamName":"dev0","source":"stdin:44100,s16le,2","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400123,"dcsGateEnabled":false,"dcs":"073","dcsPolarity":"normal","dcsGate":"open","ctcssGateEnabled":true,"ctcss":"100.0","ctcssGate":"open","rmsGate":"closed","rmsDb":-15.3,"outputDb":-100.0,"gate":"closed","gateReason":"silence","gateSeconds":1.002,"audioDetected":false,"audioDetectedSeconds":1.002,"audioReason":[],"inputBytesPerSecond":176400,"inputBufferSizeBytes":44100,"silenceThresholdDb":-50.0,"gainDb":0.0,"autoGain":false,"autoGainDb":0.0,"voiceFilter":false,"deemphasis":true,"deemphasisTau":75.0}
 ```
 
 Sent every 250 milliseconds while the recorder is running.
@@ -163,6 +163,13 @@ Fields:
 - `audioDetectedSeconds`: seconds since `audioDetected` last changed
 - `audioReason`: array of open-audio reasons. When the overall gate is open this contains `"dcs"`, `"ctcss"`, and `"rms"`; when the overall gate is closed this is an empty array
 - `inputBytesPerSecond`: measured throughput of the raw input source in bytes per second, sampled before any de-jitter buffering, gating, gain, or silence padding
+- `silenceThresholdDb`: current RMS silence threshold in dB (`--threshold`, or `setSilenceThreshold`)
+- `gainDb`: current fixed post-gate gain in dB (`--gain`, or `setGain`)
+- `autoGain`: `true` when auto-gain is enabled
+- `autoGainDb`: boost currently applied by auto-gain in dB (`0.0` when auto-gain is disabled)
+- `voiceFilter`: `true` when the voice band-pass filter is enabled
+- `deemphasis`: `true` when the FM de-emphasis filter is enabled
+- `deemphasisTau`: de-emphasis time constant in µs that applies when de-emphasis is enabled
 
 ## Example sequence
 
@@ -225,7 +232,10 @@ Messages that are not valid JSON, or that omit `command`, are silently ignored.
 - `setVoiceFilter`: enable/disable post-gate voice band-pass filter (`value` boolean)
 - `setDeemphasis`: enable/disable FM de-emphasis filter (`value` boolean, optional `tau` in µs)
 - `setGain`: set fixed post-gate gain in dB (`value` number, range -60..+60)
+- `setSilenceThreshold`: set the RMS silence threshold in dB (`value` number, range -200..0)
 - `listen`: subscribe this connection to live binary audio frames (`value` boolean, optional `tap`); see [Live audio](#live-audio)
+
+All settings commands take effect immediately on the running stream; the current values are reported in every `status` event.
 
 ### setAutoGain
 
@@ -297,6 +307,22 @@ Response:
 
 ```json
 {"event":"commandResponse","command":"setGain","value":-3.5,"pid":12345,"apiPort":4040,"timestamp":1710938401234}
+```
+
+### setSilenceThreshold
+
+Set the RMS silence threshold in dB (the runtime equivalent of `--threshold`). Audio whose RMS level is at or above this value opens the RMS gate. `value` must be a finite number between -200 and 0 (the RMS floor for digital silence is -200 dB).
+
+Request:
+
+```json
+{"command":"setSilenceThreshold","value":-45}
+```
+
+Response:
+
+```json
+{"event":"commandResponse","command":"setSilenceThreshold","value":-45.0,"pid":12345,"apiPort":4040,"timestamp":1710938401234}
 ```
 
 ## Live audio

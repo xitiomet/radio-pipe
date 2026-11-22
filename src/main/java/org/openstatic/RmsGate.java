@@ -3,9 +3,17 @@ package org.openstatic;
 import javax.sound.sampled.AudioFormat;
 
 public class RmsGate {
-    private final double thresholdDb;
+    private volatile double thresholdDb;
 
     public RmsGate(double thresholdDb) {
+        this.thresholdDb = thresholdDb;
+    }
+
+    public double getThresholdDb() {
+        return this.thresholdDb;
+    }
+
+    public void setThresholdDb(double thresholdDb) {
         this.thresholdDb = thresholdDb;
     }
 

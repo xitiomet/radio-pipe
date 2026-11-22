@@ -943,6 +943,14 @@ public class RadioPipeMain
                             "value", gainDb);
                     break;
                 }
+                case "setSilenceThreshold": {
+                    double thresholdDb = requireDouble(payload, "value", command);
+                    recorder.setSilenceThresholdDb(thresholdDb);
+                    apiWebSocketServer.publishEvent("commandResponse",
+                            "command", command,
+                            "value", thresholdDb);
+                    break;
+                }
                 default:
                     apiWebSocketServer.publishEvent("commandResponse",
                             "command", command,
