@@ -2,6 +2,8 @@
 
 When `--api-websocket host:port` is provided, Radio Pipe starts an embedded WebSocket server and publishes real-time JSON event messages.
 
+The same port also answers plain HTTP `GET` requests and serves a built-in web dashboard, so you can open `http://host:port/` in a browser to see the stream name, gate states (overall, DCS, CTCSS, RMS) and VU meters for `rmsDb` and `outputDb`.
+
 ## Enable
 
 ```bash
@@ -10,6 +12,9 @@ radio-pipe --stdin --api-websocket 0.0.0.0:9000
 
 - WebSocket URL format: `ws://host:port`
 - Example: `ws://127.0.0.1:9000`
+- Web dashboard: `http://127.0.0.1:9000/` (connects back to the WebSocket on the same host/port; append `?ws=host:port` to point it at a different instance)
+
+Requests that are not WebSocket upgrades are treated as HTTP: files are served from the `www/` folder bundled in the application, unknown paths return `404`, and each HTTP connection is closed after the response is sent.
 
 ## Event Messages
 

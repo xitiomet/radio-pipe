@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>radio-pipe</title>
+<link rel="icon" href="/favicon.ico">
+<style>
+  :root {
+    --bg: #15171c;
+    --panel: #1f232b;
+    --panel-edge: #2c313b;
+    --text: #e6e8ec;
+    --muted: #8a919e;
+    --open: #34d27b;
+    --closed: #ef4b4b;
+    --off: #5b6270;
+    --warn: #f5b93b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  main { max-width: 980px; margin: 0 auto; padding: 20px 16px 32px; }
+  header {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+    margin-bottom: 20px;
+  }
+  .brand { font-size: 12px; letter-spacing: .18em; text-transform: uppercase; color: var(--muted); }
+  #streamName { margin: 4px 0 2px; font-size: 28px; font-weight: 600; word-break: break-word; }
+  #source { font-size: 13px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
+  .conn {
+    display: inline-flex; align-items: center; gap: 8px; white-space: nowrap;
+    padding: 6px 12px; border-radius: 999px; font-size: 13px;
+    background: var(--panel); border: 1px solid var(--panel-edge);
+  }
+  .conn .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--off); }
+  .conn.connected .dot { background: var(--open); box-shadow: 0 0 8px var(--open); }
+  .conn.connecting .dot { background: var(--warn); }
+  .conn.disconnected .dot { background: var(--closed); }
+
+  .gates { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .gate {
+    background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 10px;
+    padding: 14px 16px; display: flex; gap: 14px; align-items: center;
+  }
+  .gate.overall { border-width: 2px; }
+  .led {
+    flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
+    background: var(--off); box-shadow: inset 0 -2px 4px rgba(0,0,0,.4);
+    transition: background .15s, box-shadow .15s;
+  }
+  .gate.open .led { background: var(--open); box-shadow: 0 0 12px var(--open), inset 0 -2px 4px rgba(0,0,0,.3); }
+  .gate.closed .led { background: var(--closed); box-shadow: 0 0 10px rgba(239,75,75,.7), inset 0 -2px 4px rgba(0,0,0,.3); }
+  .gate.open.overall { border-color: var(--open); }
+  .gate.closed.overall { border-color: var(--closed); }
+  .gate .label { font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+  .gate .state { font-size: 20px; font-weight: 600; text-transform: uppercase; }
+  .gate .detail { font-size: 13px; color: var(--muted); margin-top: 2px; min-height: 1.2em; }
+  .gate.open .state { color: var(--open); }
+  .gate.closed .state { color: var(--closed); }
+  .gate.unknown .state { color: var(--muted); }
+
+  .meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .meter {
+    background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 10px; padding: 14px;
+  }
+  .meter-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
+  .meter-title { font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+  .meter-title code { text-transform: none; letter-spacing: 0; font-family: ui-monospace, Consolas, monospace; }
+  .meter-value { font-family: ui-monospace, Consolas, monospace; font-size: 20px; font-variant-numeric: tabular-nums; }
+  .meter canvas { display: block; width: 100%; aspect-ratio: 2 / 1; border-radius: 6px; }
+  .stale .meter canvas, .stale .gates { opacity: .45; }
+
+  footer { margin-top: 18px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<main id="app" class="stale">
+  <header>
+    <div>
+      <div class="brand">radio-pipe</div>
+      <h1 id="streamName">&mdash;</h1>
+      <div id="source"></div>
+    </div>
+    <div id="conn" class="conn connecting"><span class="dot"></span><span id="connText">Connecting&hellip;</span></div>
+  </header>
+
+  <section class="gates">
+    <div class="gate overall unknown" id="gate-overall">
+      <div class="led"></div>
+      <div>
+        <div class="label">Gate</div>
+        <div class="state">&mdash;</div>
+        <div class="detail"></div>
+      </div>
+    </div>
+    <div class="gate unknown" id="gate-dcs">
+      <div class="led"></div>
+      <div>
+        <div class="label">DCS</div>
+        <div class="state">&mdash;</div>
+        <div class="detail"></div>
+      </div>
+    </div>
+    <div class="gate unknown" id="gate-ctcss">
+      <div class="led"></div>
+      <div>
+        <div class="label">CTCSS</div>
+        <div class="state">&mdash;</div>
+        <div class="detail"></div>
+      </div>
+    </div>
+    <div class="gate unknown" id="gate-rms">
+      <div class="led"></div>
+      <div>
+        <div class="label">RMS / Silence</div>
+        <div class="state">&mdash;</div>
+        <div class="detail"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="meters">
+    <div class="meter">
+      <div class="meter-head">
+        <span class="meter-title">Input level <code>rmsDb</code></span>
+        <span class="meter-value" id="rmsDbValue">&mdash;</span>
+      </div>
+      <canvas id="rmsMeter"></canvas>
+    </div>
+    <div class="meter">
+      <div class="meter-head">
+        <span class="meter-title">Output level <code>outputDb</code></span>
+        <span class="meter-value" id="outputDbValue">&mdash;</span>
+      </div>
+      <canvas id="outputMeter"></canvas>
+    </div>
+  </section>
+
+  <footer>
+    <span id="wsUrl"></span>
+    <span id="procInfo"></span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  var METER_MIN_DB = -60;
+  var METER_MAX_DB = 0;
+  var SILENCE_DB = -99;
+  var STALE_MS = 2000;
+  var NEEDLE_TAU_MS = 160;
+  var PEAK_HOLD_MS = 1500;
+  var PEAK_FALL_DB_PER_SEC = 12;
+
+  // Defaults to the host that served this page; override with ?ws=host:port
+  function resolveWsUrl() {
+    var param = new URLSearchParams(location.search).get('ws');
+    if (param) {
+      return /^wss?:\/\//i.test(param) ? param : 'ws://' + param;
+    }
+    var scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    return scheme + (location.host || '127.0.0.1:9000');
+  }
+
+  var wsUrl = resolveWsUrl();
+  var app = document.getElementById('app');
+  var connEl = document.getElementById('conn');
+  var connText = document.getElementById('connText');
+  document.getElementById('wsUrl').textContent = wsUrl;
+
+  // ---- WebSocket ----------------------------------------------------------
+  var socket = null;
+  var reconnectDelay = 1000;
+  var lastStatusAt = 0;
+
+  function setConn(state, text) {
+    connEl.className = 'conn ' + state;
+    connText.textContent = text;
+  }
+
+  function connect() {
+    setConn('connecting', 'Connecting\u2026');
+    try {
+      socket = new WebSocket(wsUrl);
+    } catch (err) {
+      scheduleReconnect();
+      return;
+    }
+    socket.onopen = function () {
+      reconnectDelay = 1000;
+      setConn('connected', 'Connected');
+    };
+    socket.onmessage = function (msg) {
+      var data;
+      try { data = JSON.parse(msg.data); } catch (e) { return; }
+      if (data && data.event === 'status') {
+        applyStatus(data);
+      }
+    };
+    socket.onclose = function () {
+      setConn('disconnected', 'Disconnected \u2014 retrying');
+      scheduleReconnect();
+    };
+  }
+
+  function scheduleReconnect() {
+    setTimeout(connect, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 2, 10000);
+  }
+
+  // ---- Status rendering ---------------------------------------------------
+  function setGate(id, state, stateText, detail) {
+    var el = document.getElementById(id);
+    el.classList.remove('open', 'closed', 'unknown');
+    el.classList.add(state === 'open' || state === 'closed' ? state : 'unknown');
+    el.querySelector('.state').textContent = stateText;
+    el.querySelector('.detail').textContent = detail || '';
+  }
+
+  function fmtDb(db) {
+    if (typeof db !== 'number' || !isFinite(db) || db <= SILENCE_DB) return '\u2014';
+    return db.toFixed(1) + ' dB';
+  }
+
+  function fmtSeconds(s) {
+    if (typeof s !== 'number' || !isFinite(s)) return '';
+    if (s < 60) return s.toFixed(1) + 's';
+    var m = Math.floor(s / 60);
+    if (m < 60) return m + 'm ' + Math.floor(s % 60) + 's';
+    return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
+  }
+
+  function toneGate(id, enabled, gateState, detected, extra) {
+    var detectedText = detected ? 'detected ' + detected + (extra ? ' (' + extra + ')' : '') : 'nothing detected';
+    if (!enabled) {
+      setGate(id, 'off', 'Off', detectedText);
+    } else {
+      setGate(id, gateState, gateState || '\u2014', detectedText);
+    }
+  }
+
+  function applyStatus(s) {
+    lastStatusAt = performance.now();
+    app.classList.remove('stale');
+
+    var name = s.streamName || 'unknown';
+    document.getElementById('streamName').textContent = name;
+    document.title = name + ' \u2014 radio-pipe';
+    document.getElementById('source').textContent = s.source || '';
+    document.getElementById('procInfo').textContent =
+      'pid ' + s.pid + (s.recordingEnabled ? ' \u00b7 recording to ' + s.recordingsPath : ' \u00b7 not recording');
+
+    var gateDetail = s.gate === 'open'
+      ? 'open for ' + fmtSeconds(s.gateSeconds)
+      : 'blocked by ' + (s.gateReason || '?') + ' \u00b7 ' + fmtSeconds(s.gateSeconds);
+    setGate('gate-overall', s.gate, s.gate || '\u2014', gateDetail);
+
+    toneGate('gate-dcs', s.dcsGateEnabled, s.dcsGate, s.dcs, s.dcsPolarity);
+    toneGate('gate-ctcss', s.ctcssGateEnabled, s.ctcssGate, s.ctcss ? s.ctcss + ' Hz' : null);
+    setGate('gate-rms', s.rmsGate, s.rmsGate || '\u2014', s.rmsGate === 'open' ? 'audio present' : 'silence');
+
+    document.getElementById('rmsDbValue').textContent = fmtDb(s.rmsDb);
+    document.getElementById('outputDbValue').textContent = fmtDb(s.outputDb);
+    meters.rms.target = s.rmsDb;
+    meters.output.target = s.outputDb;
+  }
+
+  // ---- VU meters ----------------------------------------------------------
+  // Piecewise scale: -60..-20 dB uses the first 40% of the arc, -20..0 dB the remaining 60%.
+  function dbToPos(db) {
+    if (typeof db !== 'number' || !isFinite(db)) db = METER_MIN_DB;
+    db = Math.max(METER_MIN_DB, Math.min(METER_MAX_DB, db));
+    if (db <= -20) return 0.4 * (db - METER_MIN_DB) / (-20 - METER_MIN_DB);
+    return 0.4 + 0.6 * (db + 20) / (METER_MAX_DB + 20);
+  }
+
+  var MAJOR_TICKS = [-60, -40, -30, -20, -15, -10, -6, -3, 0];
+  var MINOR_TICKS = [];
+  (function () {
+    for (var d = -55; d < -20; d += 5) MINOR_TICKS.push(d);
+    for (var e = -19; e < 0; e++) MINOR_TICKS.push(e);
+  })();
+  var RED_ZONE_DB = -6;
+  var SWEEP = 100 * Math.PI / 180;
+
+  function createMeter(canvasId) {
+    return {
+      canvas: document.getElementById(canvasId),
+      target: METER_MIN_DB,
+      value: METER_MIN_DB,
+      peak: METER_MIN_DB,
+      peakAt: 0
+    };
+  }
+
+  var meters = {
+    rms: createMeter('rmsMeter'),
+    output: createMeter('outputMeter')
+  };
+
+  function sizeCanvas(c) {
+    var dpr = window.devicePixelRatio || 1;
+    var w = Math.max(1, Math.round(c.clientWidth * dpr));
+    var h = Math.max(1, Math.round(c.clientHeight * dpr));
+    if (c.width !== w || c.height !== h) {
+      c.width = w;
+      c.height = h;
+    }
+    return dpr;
+  }
+
+  function drawMeter(m) {
+    var c = m.canvas;
+    var dpr = sizeCanvas(c);
+    var ctx = c.getContext('2d');
+    var w = c.width / dpr;
+    var h = c.height / dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    var face = ctx.createLinearGradient(0, 0, 0, h);
+    face.addColorStop(0, '#fbf1d3');
+    face.addColorStop(1, '#e9d9a8');
+    ctx.fillStyle = face;
+    ctx.fillRect(0, 0, w, h);
+
+    var cx = w / 2;
+    var cy = h * 1.12;
+    var r = h * 0.9;
+    var start = -Math.PI / 2 - SWEEP / 2;
+    var angleOf = function (db) { return start + SWEEP * dbToPos(db); };
+
+    ctx.lineCap = 'butt';
+    ctx.strokeStyle = '#222';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, start, angleOf(RED_ZONE_DB));
+    ctx.stroke();
+
+    ctx.strokeStyle = '#d32f2f';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 3, angleOf(RED_ZONE_DB), angleOf(METER_MAX_DB));
+    ctx.stroke();
+
+    function tick(db, len, width) {
+      var a = angleOf(db);
+      ctx.strokeStyle = db >= RED_ZONE_DB ? '#d32f2f' : '#222';
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+      ctx.lineTo(cx + Math.cos(a) * (r + len), cy + Math.sin(a) * (r + len));
+      ctx.stroke();
+    }
+    MINOR_TICKS.forEach(function (db) { tick(db, 6, 1); });
+    MAJOR_TICKS.forEach(function (db) { tick(db, 11, 2); });
+
+    var fontPx = Math.max(9, Math.round(h * 0.075));
+    ctx.font = '600 ' + fontPx + 'px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    MAJOR_TICKS.forEach(function (db) {
+      var a = angleOf(db);
+      var lr = r + 11 + fontPx * 0.9;
+      ctx.fillStyle = db >= RED_ZONE_DB ? '#c62828' : '#222';
+      ctx.fillText(String(db), cx + Math.cos(a) * lr, cy + Math.sin(a) * lr);
+    });
+
+    ctx.fillStyle = '#5a4f33';
+    ctx.textAlign = 'right';
+    ctx.font = '700 ' + Math.round(fontPx * 1.5) + 'px Georgia, serif';
+    ctx.fillText('VU', w - fontPx, h - fontPx * 2.4);
+    ctx.font = '500 ' + Math.round(fontPx * 0.85) + 'px system-ui, sans-serif';
+    ctx.fillText('dBFS', w - fontPx, h - fontPx * 1.1);
+
+    // Peak-hold marker
+    if (m.peak > METER_MIN_DB + 0.5) {
+      var pa = angleOf(m.peak);
+      var pr = r - 4;
+      ctx.fillStyle = '#d32f2f';
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(pa) * pr, cy + Math.sin(pa) * pr);
+      ctx.lineTo(cx + Math.cos(pa - 0.025) * (pr - 9), cy + Math.sin(pa - 0.025) * (pr - 9));
+      ctx.lineTo(cx + Math.cos(pa + 0.025) * (pr - 9), cy + Math.sin(pa + 0.025) * (pr - 9));
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Needle
+    var na = angleOf(m.value);
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,.35)';
+    ctx.shadowBlur = 4;
+    ctx.shadowOffsetX = 2;
+    ctx.shadowOffsetY = 2;
+    ctx.strokeStyle = '#111';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(na) * (r + 8), cy + Math.sin(na) * (r + 8));
+    ctx.stroke();
+    ctx.restore();
+
+    // Pivot cover
+    var cover = ctx.createLinearGradient(0, h * 0.82, 0, h);
+    cover.addColorStop(0, '#3a3a3a');
+    cover.addColorStop(1, '#151515');
+    ctx.fillStyle = cover;
+    ctx.beginPath();
+    ctx.arc(cx, cy, h * 0.3, Math.PI, 2 * Math.PI);
+    ctx.fill();
+  }
+
+  var lastFrame = performance.now();
+  function frame(now) {
+    var dt = Math.min(250, Math.max(0, now - lastFrame));
+    lastFrame = now;
+
+    var stale = !lastStatusAt || (now - lastStatusAt) > STALE_MS;
+    if (stale) app.classList.add('stale');
+
+    [meters.rms, meters.output].forEach(function (m) {
+      var target = stale ? METER_MIN_DB : m.target;
+      if (typeof target !== 'number' || !isFinite(target)) target = METER_MIN_DB;
+      target = Math.max(METER_MIN_DB, Math.min(METER_MAX_DB, target));
+      m.value += (target - m.value) * (1 - Math.exp(-dt / NEEDLE_TAU_MS));
+
+      if (target >= m.peak) {
+        m.peak = target;
+        m.peakAt = now;
+      } else if (now - m.peakAt > PEAK_HOLD_MS) {
+        m.peak = Math.max(METER_MIN_DB, m.peak - PEAK_FALL_DB_PER_SEC * dt / 1000);
+      }
+      drawMeter(m);
+    });
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+  connect();
+})();
+</script>
+</body>
+</html>

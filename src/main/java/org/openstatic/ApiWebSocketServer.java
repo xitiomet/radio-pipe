@@ -1,16 +1,36 @@
 package org.openstatic;
 
 import org.java_websocket.WebSocket;
+import org.java_websocket.WebSocketImpl;
+import org.java_websocket.drafts.Draft;
+import org.java_websocket.drafts.Draft_6455;
+import org.java_websocket.enums.HandshakeState;
+import org.java_websocket.framing.CloseFrame;
 import org.java_websocket.handshake.ClientHandshake;
+import org.java_websocket.handshake.HandshakeBuilder;
+import org.java_websocket.handshake.Handshakedata;
+import org.java_websocket.handshake.ServerHandshake;
+import org.java_websocket.handshake.ServerHandshakeBuilder;
 import org.java_websocket.server.WebSocketServer;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Array;
 import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.List;
 
 public final class ApiWebSocketServer extends WebSocketServer {
+
+    private static final String WEB_ROOT = "/www";
 
     @FunctionalInterface
     public interface CommandHandler {
@@ -26,7 +46,8 @@ public final class ApiWebSocketServer extends WebSocketServer {
     private volatile CommandHandler commandHandler;
 
     public ApiWebSocketServer(InetSocketAddress bindAddress) {
-        super(bindAddress);
+        // Draft_6455 handles WebSocket upgrades; StaticHttpDraft picks up plain HTTP GETs.
+        super(bindAddress, List.of(new Draft_6455(), new StaticHttpDraft()));
         setReuseAddr(true);
     }
 
@@ -36,6 +57,30 @@ public final class ApiWebSocketServer extends WebSocketServer {
 
     @Override
     public void onOpen(WebSocket connection, ClientHandshake handshake) {
+        if (isHttpConnection(connection) && connection instanceof WebSocketImpl) {
+            // The HTTP response was already queued during the handshake; close once it is flushed.
+            ((WebSocketImpl) connection).flushAndClose(CloseFrame.NORMAL, "http response sent", false);
+        }
+    }
+
+    private static boolean isHttpConnection(WebSocket connection) {
+        return connection != null && connection.getDraft() instanceof StaticHttpDraft;
+    }
+
+    private Collection<WebSocket> apiClients() {
+        Collection<WebSocket> all = getConnections();
+        List<WebSocket> clients = new ArrayList<>(all.size());
+        for (WebSocket connection : all) {
+            if (!isHttpConnection(connection)) {
+                clients.add(connection);
+            }
+        }
+        return clients;
+    }
+
+    @Override
+    public void broadcast(String text) {
+        broadcast(text, apiClients());
     }
 
     @Override
@@ -241,5 +286,125 @@ public final class ApiWebSocketServer extends WebSocketServer {
             }
         }
         return escaped.toString();
+    }
+
+    /**
+     * Fallback draft that serves static files from the classpath {@code /www} folder for plain
+     * HTTP GET requests (no {@code Upgrade: websocket} header). The connection is closed by
+     * {@link #onOpen} once the response has been flushed.
+     */
+    private static final class StaticHttpDraft extends Draft_6455 {
+
+        private boolean httpRequest;
+
+        @Override
+        public HandshakeState acceptHandshakeAsServer(ClientHandshake handshakedata) {
+            String upgrade = handshakedata.getFieldValue("Upgrade");
+            httpRequest = upgrade == null || !upgrade.toLowerCase().contains("websocket");
+            return httpRequest ? HandshakeState.MATCHED : HandshakeState.NOT_MATCHED;
+        }
+
+        @Override
+        public HandshakeBuilder postProcessHandshakeResponseAsServer(ClientHandshake request,
+                                                                     ServerHandshakeBuilder response) {
+            String path = request.getResourceDescriptor();
+            if (path == null || path.isEmpty()) {
+                path = "/";
+            }
+            int queryIndex = path.indexOf('?');
+            if (queryIndex >= 0) {
+                path = path.substring(0, queryIndex);
+            }
+            int fragmentIndex = path.indexOf('#');
+            if (fragmentIndex >= 0) {
+                path = path.substring(0, fragmentIndex);
+            }
+            if (path.endsWith("/")) {
+                path = path + "index.html";
+            }
+
+            byte[] body = null;
+            if ("/favicon.ico".equals(path)) {
+                body = readResource("/icon.ico");
+            } else if (path.startsWith("/") && !path.contains("..") && !path.contains("\\")) {
+                body = readResource(WEB_ROOT + path);
+            }
+
+            if (body == null) {
+                response.setHttpStatus((short) 404);
+                response.setHttpStatusMessage("Not Found");
+                response.put("Content-Type", "text/plain; charset=utf-8");
+                body = "404 Not Found".getBytes(StandardCharsets.UTF_8);
+            } else {
+                response.setHttpStatus((short) 200);
+                response.setHttpStatusMessage("OK");
+                response.put("Content-Type", contentTypeFor(path));
+            }
+            response.put("Content-Length", Integer.toString(body.length));
+            response.put("Cache-Control", "no-store");
+            response.put("Connection", "close");
+            response.put("Server", "radio-pipe");
+            response.setContent(body);
+            return response;
+        }
+
+        @Override
+        public List<ByteBuffer> createHandshake(Handshakedata handshakedata, boolean withcontent) {
+            if (!httpRequest || !(handshakedata instanceof ServerHandshake)) {
+                return super.createHandshake(handshakedata, withcontent);
+            }
+            ServerHandshake serverHandshake = (ServerHandshake) handshakedata;
+            StringBuilder header = new StringBuilder(160);
+            header.append("HTTP/1.1 ").append(serverHandshake.getHttpStatus()).append(' ')
+                    .append(serverHandshake.getHttpStatusMessage()).append("\r\n");
+            Iterator<String> fields = handshakedata.iterateHttpFields();
+            while (fields.hasNext()) {
+                String name = fields.next();
+                header.append(name).append(": ").append(handshakedata.getFieldValue(name)).append("\r\n");
+            }
+            header.append("\r\n");
+            byte[] headerBytes = header.toString().getBytes(StandardCharsets.US_ASCII);
+            byte[] content = withcontent ? handshakedata.getContent() : null;
+            ByteBuffer buffer = ByteBuffer.allocate(headerBytes.length + (content == null ? 0 : content.length));
+            buffer.put(headerBytes);
+            if (content != null) {
+                buffer.put(content);
+            }
+            buffer.flip();
+            return Collections.singletonList(buffer);
+        }
+
+        @Override
+        public Draft copyInstance() {
+            return new StaticHttpDraft();
+        }
+
+        private static byte[] readResource(String resourcePath) {
+            try (InputStream in = ApiWebSocketServer.class.getResourceAsStream(resourcePath)) {
+                return in == null ? null : in.readAllBytes();
+            } catch (IOException ioException) {
+                return null;
+            }
+        }
+
+        private static String contentTypeFor(String path) {
+            String lower = path.toLowerCase();
+            if (lower.endsWith(".html") || lower.endsWith(".htm")) {
+                return "text/html; charset=utf-8";
+            } else if (lower.endsWith(".js")) {
+                return "application/javascript; charset=utf-8";
+            } else if (lower.endsWith(".css")) {
+                return "text/css; charset=utf-8";
+            } else if (lower.endsWith(".json")) {
+                return "application/json; charset=utf-8";
+            } else if (lower.endsWith(".svg")) {
+                return "image/svg+xml";
+            } else if (lower.endsWith(".png")) {
+                return "image/png";
+            } else if (lower.endsWith(".ico")) {
+                return "image/x-icon";
+            }
+            return "application/octet-stream";
+        }
     }
 }
