@@ -1135,6 +1135,11 @@ public class StreamRecorder {
                 }
 
                 long nowNanos = System.nanoTime();
+                ApiWebSocketServer audioMonitor = this.apiWebSocketServer;
+                if (audioMonitor != null) {
+                    // Filters and gain below modify currentBuffer in place, so tap the raw input first.
+                    audioMonitor.publishAudio(ApiWebSocketServer.AudioTap.INPUT, currentBuffer, n, processingFormat);
+                }
 
                 dcsStatusDetector.consume(currentBuffer, n, processingFormat);
                 Integer detectedDcsCode = dcsStatusDetector.getDetectedCode();
@@ -1322,6 +1327,10 @@ public class StreamRecorder {
                 writePipeFrames(pipeSessions, frameForOutput, n, processingFormat, includeFrameInClip);
                 if (deviceOutputSession != null && includeFrameInClip) {
                     writeDeviceOutput(deviceOutputSession, frameForOutput, n, processingFormat);
+                }
+                if (audioMonitor != null) {
+                    audioMonitor.publishAudio(ApiWebSocketServer.AudioTap.OUTPUT,
+                            includeFrameInClip ? frameForOutput : null, n, processingFormat);
                 }
 
                 if (gateAllowsAudio) {

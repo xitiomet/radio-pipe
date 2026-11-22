@@ -16,6 +16,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import javax.sound.sampled.AudioFormat;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Array;
@@ -27,10 +28,50 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class ApiWebSocketServer extends WebSocketServer {
 
     private static final String WEB_ROOT = "/www";
+    // Frames queued per client before audio is dropped for that client (~0.5 s at 20 ms chunks).
+    private static final int MAX_QUEUED_AUDIO_FRAMES = 25;
+
+    /** Point in the processing chain that a listening client receives audio from. */
+    public enum AudioTap {
+        /** Raw decoded input before gates, filters and gain. */
+        INPUT("input", 0),
+        /** Post-gate audio after filters and gain (what gets recorded); silence while the gate is closed. */
+        OUTPUT("output", 1);
+
+        private final String id;
+        private final int wireId;
+
+        AudioTap(String id, int wireId) {
+            this.id = id;
+            this.wireId = wireId;
+        }
+
+        public String id() {
+            return this.id;
+        }
+
+        static AudioTap fromId(String id) {
+            for (AudioTap tap : values()) {
+                if (tap.id.equals(id)) {
+                    return tap;
+                }
+            }
+            return null;
+        }
+    }
+
+    private final Map<WebSocket, AudioTap> audioListeners = new ConcurrentHashMap<>();
+    private final AudioMonitorEncoder[] audioEncoders = {
+            new AudioMonitorEncoder(AudioTap.INPUT.wireId),
+            new AudioMonitorEncoder(AudioTap.OUTPUT.wireId)
+    };
 
     @FunctionalInterface
     public interface CommandHandler {
@@ -85,6 +126,74 @@ public final class ApiWebSocketServer extends WebSocketServer {
 
     @Override
     public void onClose(WebSocket connection, int code, String reason, boolean remote) {
+        if (connection != null) {
+            audioListeners.remove(connection);
+        }
+    }
+
+    /**
+     * Sends a chunk of audio to every client listening on {@code tap}. Must be called from the
+     * single audio processing thread.
+     *
+     * @param data PCM frames in {@code format}, or {@code null} for {@code length} bytes of silence
+     */
+    public void publishAudio(AudioTap tap, byte[] data, int length, AudioFormat format) {
+        if (tap == null || audioListeners.isEmpty()) {
+            return;
+        }
+        List<WebSocket> targets = null;
+        for (Map.Entry<WebSocket, AudioTap> entry : audioListeners.entrySet()) {
+            if (entry.getValue() != tap) {
+                continue;
+            }
+            WebSocket connection = entry.getKey();
+            if (!connection.isOpen() || isAudioBacklogged(connection)) {
+                continue;
+            }
+            if (targets == null) {
+                targets = new ArrayList<>();
+            }
+            targets.add(connection);
+        }
+        if (targets == null) {
+            return;
+        }
+        byte[] frame = audioEncoders[tap.ordinal()].encode(data, length, format);
+        if (frame != null) {
+            broadcast(frame, targets);
+        }
+    }
+
+    private static boolean isAudioBacklogged(WebSocket connection) {
+        return connection instanceof WebSocketImpl
+                && ((WebSocketImpl) connection).outQueue.size() > MAX_QUEUED_AUDIO_FRAMES;
+    }
+
+    private void handleListenCommand(WebSocket connection, JSONObject payload) {
+        JSONObject response = new JSONObject();
+        response.put("event", "commandResponse");
+        response.put("command", "listen");
+        Object value = payload.opt("value");
+        String tapId = payload.optString("tap", AudioTap.OUTPUT.id()).trim().toLowerCase(Locale.ROOT);
+        AudioTap tap = AudioTap.fromId(tapId);
+        if (!(value instanceof Boolean)) {
+            response.put("error", "listen requires a boolean \"value\" field");
+        } else if (tap == null) {
+            response.put("error", "tap must be \"input\" or \"output\"");
+        } else if ((Boolean) value) {
+            audioListeners.put(connection, tap);
+            response.put("value", true);
+            response.put("tap", tap.id());
+        } else {
+            audioListeners.remove(connection);
+            response.put("value", false);
+        }
+        response.put("pid", ProcessHandle.current().pid());
+        response.put("apiPort", getAddress().getPort());
+        response.put("timestamp", System.currentTimeMillis());
+        if (connection.isOpen()) {
+            connection.send(response.toString());
+        }
     }
 
     @Override
@@ -102,6 +211,12 @@ public final class ApiWebSocketServer extends WebSocketServer {
 
         String command = payload.optString("command", null);
         if (command == null || command.isEmpty()) {
+            return;
+        }
+
+        // Audio subscriptions are per-connection, so they are handled here rather than by the recorder.
+        if ("listen".equals(command)) {
+            handleListenCommand(connection, payload);
             return;
         }
 

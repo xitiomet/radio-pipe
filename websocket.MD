@@ -2,7 +2,7 @@
 
 When `--api-websocket host:port` is provided, Radio Pipe starts an embedded WebSocket server and publishes real-time JSON event messages.
 
-The same port also answers plain HTTP `GET` requests and serves a built-in web dashboard, so you can open `http://host:port/` in a browser to see the stream name, gate states (overall, DCS, CTCSS, RMS) and VU meters for `rmsDb` and `outputDb`.
+The same port also answers plain HTTP `GET` requests and serves a built-in web dashboard, so you can open `http://host:port/` in a browser to see the stream name, gate states (overall, DCS, CTCSS, RMS) and VU meters for `rmsDb` and `outputDb`. The dashboard also has a **Listen** control that plays the live audio in the browser (see [Live audio](#live-audio)).
 
 ## Enable
 
@@ -225,6 +225,7 @@ Messages that are not valid JSON, or that omit `command`, are silently ignored.
 - `setVoiceFilter`: enable/disable post-gate voice band-pass filter (`value` boolean)
 - `setDeemphasis`: enable/disable FM de-emphasis filter (`value` boolean, optional `tau` in µs)
 - `setGain`: set fixed post-gate gain in dB (`value` number, range -60..+60)
+- `listen`: subscribe this connection to live binary audio frames (`value` boolean, optional `tap`); see [Live audio](#live-audio)
 
 ### setAutoGain
 
@@ -298,9 +299,75 @@ Response:
 {"event":"commandResponse","command":"setGain","value":-3.5,"pid":12345,"apiPort":4040,"timestamp":1710938401234}
 ```
 
+## Live audio
+
+A client can opt in to receiving the live audio as **binary** WebSocket frames. JSON events keep arriving as text frames, and clients that never send `listen` never receive binary frames.
+
+### listen
+
+Request (`tap` is optional and defaults to `output`):
+
+```json
+{"command":"listen","value":true,"tap":"output"}
+```
+
+- `tap: "output"`: post-gate audio after de-emphasis, voice filter and gain (what gets recorded). Silence is sent while the gate is closed so playback stays continuous.
+- `tap: "input"`: raw decoded input before any gates, filters or gain. Useful for tuning thresholds.
+
+Send the command again with a different `tap` to switch, or with `"value":false` to stop:
+
+```json
+{"command":"listen","value":false}
+```
+
+Unlike other commands, the `listen` response is sent **only to the requesting connection**, since the subscription is per-connection:
+
+```json
+{"event":"commandResponse","command":"listen","value":true,"tap":"output","pid":12345,"apiPort":4040,"timestamp":1710938401234}
+```
+
+### Binary audio frame format
+
+Each binary frame is an 8-byte little-endian header followed by PCM samples:
+
+| Offset | Type     | Field        | Notes                                   |
+|--------|----------|--------------|-----------------------------------------|
+| 0      | uint8    | `type`       | always `1` (audio)                      |
+| 1      | uint8    | `tap`        | `0` = input, `1` = output               |
+| 2      | uint16   | `channels`   | always `1` (audio is down-mixed to mono)|
+| 4      | uint32   | `sampleRate` | Hz                                      |
+| 8      | int16[]  | samples      | signed 16-bit little-endian             |
+
+Audio is down-sampled by an integer factor so the rate does not exceed 24 kHz (for example 44100 Hz becomes 22050 Hz, 48000 Hz becomes 24000 Hz, and 8000 Hz is sent as-is). Frames arrive roughly every 20 ms. Bandwidth is about 128 kbps at 8 kHz and up to about 384 kbps at 24 kHz. If a client cannot keep up, audio frames for that client are dropped rather than queued without limit.
+
+Minimal browser playback example:
+
+```js
+const ws = new WebSocket('ws://127.0.0.1:9000');
+ws.binaryType = 'arraybuffer';
+const ctx = new AudioContext();          // create/resume from a user gesture
+let next = 0;
+ws.onopen = () => ws.send(JSON.stringify({ command: 'listen', value: true, tap: 'output' }));
+ws.onmessage = (msg) => {
+  if (typeof msg.data === 'string') return;  // JSON event
+  const view = new DataView(msg.data);
+  const rate = view.getUint32(4, true);
+  const count = (msg.data.byteLength - 8) >> 1;
+  const buf = ctx.createBuffer(1, count, rate);
+  const out = buf.getChannelData(0);
+  for (let i = 0; i < count; i++) out[i] = view.getInt16(8 + i * 2, true) / 32768;
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(ctx.destination);
+  next = Math.max(next, ctx.currentTime + 0.15);
+  src.start(next);
+  next += buf.duration;
+};
+```
+
 ## Notes
 
 - Multiple clients can connect and all receive the same event stream.
-- `commandResponse` events are broadcast to all connected clients, not only the sender.
+- `commandResponse` events are broadcast to all connected clients, not only the sender (except `listen`, which only replies to the requesting connection).
 - Messages that are not valid JSON, or that lack a `command` field, are silently ignored.
 - If `--api-websocket` is not set, no WebSocket server is started and no API events are published.
