@@ -6,3 +6,4 @@ dependency-reduced-pom.xml
 recordings/
 uploadReadme.sh
 *.wav
+__pycache__/

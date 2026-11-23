@@ -14,7 +14,7 @@ For those concerned that this project is coded in Java, the application does not
 * Can emit gated audio to stdout as WAV clips or raw PCM (`--stdout` / `--stdout-raw`)
 * Can play gated audio directly to a selected hardware output device (`--output-dev`, `--output-devs`)
 * Can launch one or more pipe commands and stream output audio to each command stdin (`--pipe-output` / `--pipe-output-raw`)
-* Can publish real-time recorder events over simple JSON WebSocket (`--api-websocket host:port`) allowing you to trigger other applications or detect unknown DCS/CTCSS tones. The same port serves a built-in web dashboard (`http://host:port/`) with gate states, VU meters, a **Listen** button for live in-browser audio (gated output or raw input), and live controls for gain, auto gain, voice filter, de-emphasis and silence threshold.
+* Can publish real-time recorder events over simple JSON WebSocket (`--api-websocket [host:]port`) allowing you to trigger other applications or detect unknown DCS/CTCSS tones. The same port serves a built-in web dashboard (`http://host:port/`) with gate states (including pickers to set or disable the DCS/CTCSS gates), VU meters, a **Listen** button for live in-browser audio (gated output or raw input), and live controls for gain, auto gain, voice filter, de-emphasis and silence threshold.
 * Writes date-organized clips with stream metadata and timestamped filenames
 * Supports post-write automation hooks (`--on-write`) for conversion/upload workflows
 * Includes PHP tools for browsing recordings and managing RTL-SDR pipelines
@@ -399,6 +399,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * --stdout-endian <ORDER> – raw stdout byte order: `little` or `big` (default matches --endian)
 * --stdout-unsigned – raw stdout encoding is unsigned PCM (default signed PCM)
 * -o,--out [DIR] – base directory for recordings (default `$RADIOPIPE_RECORDINGS` or `./recordings`; if `--stdout` is used without `-o`, file recording is disabled)
+* --rec-off – disable file recording, even if `-o` is given or `$RADIOPIPE_RECORDINGS` is set (cannot be combined with `--on-write`)
 * -t,--threshold <DB> – silence threshold in dB (default -50)
 * -s,--silence <SECONDS> – how long the signal must stay below threshold to
   end a clip (default 2)
@@ -410,14 +411,14 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * --recording-channels <N> – recording output channels (1 mono, 2 stereo; default matches --channels)
 * --recording-bitrate <BITS> – recording output PCM bit depth in bits (default matches --bitrate)
 * --recording-endian <ORDER> – recording output byte order: `little` or `big` (default matches --endian)
-* --dcs <CODE> – optional DCS gate code (octal, example `023`); clip audio only while matching DCS is detected
-* --ctcss <HZ> – optional CTCSS gate tone in Hz (example `100.0`); clip audio only while matching tone is detected
+* --dcs <CODE> – optional DCS gate code (octal, example `023`; must be a standard DCS code); clip audio only while matching DCS is detected
+* --ctcss <HZ> – optional CTCSS gate tone in Hz (example `100.0`; must be a standard CTCSS tone, 67.0–254.1 Hz); clip audio only while matching tone is detected
 * --gate-hold <SECONDS> – additional grace time to keep DCS/CTCSS gates open after decode drops (default `0`)
 * --deemphasis [TAU] – apply FM de-emphasis filter to reduce high-frequency hiss from FM demodulation (default `75` µs for Americas/narrowband; use `50` for Europe/Asia)
 * --voice-filter – apply post-gate voice band-pass filtering (`300-3400 Hz`) before gain/output
 * --gain <DB> – fixed post-gate gain in dB before recording/stdout (range `-60` to `+60`, default `0`)
 * --auto-gain – enable automatic post-gate boost toward target level (applies after gates, before recording/stdout)
-* --api-websocket <HOST:PORT> – start embedded websocket API server and publish recorder events (example `0.0.0.0:9000`)
+* --api-websocket, -w <[HOST:]PORT> – start embedded websocket API server and publish recorder events (example `0.0.0.0:9000`, or just `9000` to listen on all interfaces)
 * -n,--name <STREAM> – override stream name used in output filenames
 * -x,--on-write <PROGRAM> – optional script/program to run each time a WAV is
   written; if {wav} is omitted, the full WAV path is passed as argument 1

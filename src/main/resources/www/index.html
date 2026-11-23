@@ -63,6 +63,15 @@
   .gate.open .state { color: var(--open); }
   .gate.closed .state { color: var(--closed); }
   .gate.unknown .state { color: var(--muted); }
+  .gate-body { flex: 1 1 auto; min-width: 0; }
+  .gate-select {
+    margin-top: 8px; width: 100%; font: inherit; font-size: 13px; color: var(--text);
+    background: var(--bg); border: 1px solid #3a404c; border-radius: 6px; padding: 5px 8px; cursor: pointer;
+  }
+  .gate-select:focus-visible { outline: 2px solid var(--warn); outline-offset: 1px; }
+  .gate-error { font-size: 12px; color: var(--closed); margin-top: 4px; }
+  .gate-error:empty { display: none; }
+  .stale .gate-select { pointer-events: none; }
 
   .meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
   .meter {
@@ -153,18 +162,26 @@
     </div>
     <div class="gate unknown" id="gate-dcs">
       <div class="led"></div>
-      <div>
+      <div class="gate-body">
         <div class="label">DCS</div>
         <div class="state">&mdash;</div>
         <div class="detail"></div>
+        <select class="gate-select" id="dcsGateSelect" data-command="setDCSGate" aria-label="DCS gate code">
+          <option value="">Gate off</option>
+        </select>
+        <div class="gate-error"></div>
       </div>
     </div>
     <div class="gate unknown" id="gate-ctcss">
       <div class="led"></div>
-      <div>
+      <div class="gate-body">
         <div class="label">CTCSS</div>
         <div class="state">&mdash;</div>
         <div class="detail"></div>
+        <select class="gate-select" id="ctcssGateSelect" data-command="setCTCSSGate" aria-label="CTCSS gate tone">
+          <option value="">Gate off</option>
+        </select>
+        <div class="gate-error"></div>
       </div>
     </div>
     <div class="gate unknown" id="gate-rms">
@@ -522,6 +539,7 @@
     meters.rms.target = s.rmsDb;
     meters.output.target = s.outputDb;
     applyControls(s);
+    applyGateSelects(s);
   }
 
   // ---- Processing controls ------------------------------------------------
@@ -607,12 +625,73 @@
   }
 
   function applyCommandResponse(r) {
+    var gateSelect = gateSelects.filter(function (g) { return g.dataset.command === r.command; })[0];
+    if (gateSelect) {
+      gateSelect.errorEl.textContent = r.error || '';
+      if (r.error) gateSelect.lastUserAt = 0;
+      return;
+    }
     var el = controlEls.filter(function (c) { return c.dataset.command === r.command; })[0];
     if (!el) return;
     if (r.error) {
       controlError.textContent = r.command + ': ' + r.error;
       el.lastUserAt = 0;  // let the next status packet restore the real value
     }
+  }
+
+  // ---- DCS / CTCSS gate pickers -------------------------------------------
+  // Must match DcsDetector's codebook and CtcssDetector.STANDARD_TONES_HZ; the server rejects anything else.
+  var DCS_CODES = ('023 025 026 031 032 036 043 047 051 053 054 065 071 072 073 074 '
+    + '114 115 116 121 122 123 124 125 131 132 134 141 143 145 152 155 156 162 165 172 174 '
+    + '205 212 214 223 225 226 231 243 244 245 246 251 252 255 261 263 265 266 271 274 '
+    + '306 311 315 325 331 332 343 346 351 356 364 365 371 '
+    + '411 412 413 423 431 432 445 446 452 454 455 462 464 465 466 '
+    + '503 506 516 523 525 526 532 546 565 '
+    + '606 612 624 627 631 632 645 652 654 662 664 '
+    + '703 712 723 731 732 734 743 754').split(' ');
+  var CTCSS_TONES = ('67.0 69.3 71.9 74.4 77.0 79.7 82.5 85.4 88.5 91.5 94.8 97.4 100.0 103.5 107.2 110.9 '
+    + '114.8 118.8 123.0 127.3 131.8 136.5 141.3 146.2 151.4 156.7 159.8 162.2 165.5 167.9 171.3 173.8 '
+    + '177.3 179.9 183.5 186.2 189.9 192.8 196.6 199.5 203.5 206.5 210.7 218.1 225.7 229.1 233.6 241.8 '
+    + '250.3 254.1').split(' ');
+
+  function fillOptions(select, values, label) {
+    values.forEach(function (v) {
+      var opt = document.createElement('option');
+      opt.value = v;
+      opt.textContent = label(v);
+      select.appendChild(opt);
+    });
+  }
+
+  var dcsGateSelect = document.getElementById('dcsGateSelect');
+  var ctcssGateSelect = document.getElementById('ctcssGateSelect');
+  fillOptions(dcsGateSelect, DCS_CODES, function (c) { return 'Gate on D' + c; });
+  fillOptions(ctcssGateSelect, CTCSS_TONES, function (t) { return 'Gate on ' + t + ' Hz'; });
+  dcsGateSelect.statusFields = ['dcsGateEnabled', 'dcsGateCode'];
+  ctcssGateSelect.statusFields = ['ctcssGateEnabled', 'ctcssGateTone'];
+  var gateSelects = [dcsGateSelect, ctcssGateSelect];
+
+  gateSelects.forEach(function (select) {
+    select.lastUserAt = 0;
+    select.errorEl = select.parentNode.querySelector('.gate-error');
+    select.addEventListener('change', function () {
+      select.lastUserAt = performance.now();
+      select.errorEl.textContent = '';
+      if (!socket || socket.readyState !== WebSocket.OPEN) return;
+      var msg = { command: select.dataset.command, enabled: select.value !== '' };
+      if (msg.enabled) msg.code = select.value;
+      socket.send(JSON.stringify(msg));
+    });
+  });
+
+  function applyGateSelects(s) {
+    var now = performance.now();
+    gateSelects.forEach(function (select) {
+      var enabled = s[select.statusFields[0]];
+      var code = s[select.statusFields[1]];
+      if (code === undefined || now - select.lastUserAt < CONTROL_HOLD_MS) return;
+      select.value = enabled && code ? code : '';
+    });
   }
 
   // ---- VU meters ----------------------------------------------------------

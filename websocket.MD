@@ -1,15 +1,18 @@
 # Radio Pipe WebSocket API
 
-When `--api-websocket host:port` is provided, Radio Pipe starts an embedded WebSocket server and publishes real-time JSON event messages.
+When `--api-websocket [host:]port` (or `-w`) is provided, Radio Pipe starts an embedded WebSocket server and publishes real-time JSON event messages.
 
-The same port also answers plain HTTP `GET` requests and serves a built-in web dashboard, so you can open `http://host:port/` in a browser to see the stream name, gate states (overall, DCS, CTCSS, RMS) and VU meters for `rmsDb` and `outputDb`. The dashboard also has a **Listen** control that plays the live audio in the browser (see [Live audio](#live-audio)), and a **Processing** card with switches for auto gain, voice filter and de-emphasis plus sliders for gain and silence threshold (these send the [commands](#commands) below and stay in sync via `status`).
+The same port also answers plain HTTP `GET` requests and serves a built-in web dashboard, so you can open `http://host:port/` in a browser to see the stream name, gate states (overall, DCS, CTCSS, RMS) and VU meters for `rmsDb` and `outputDb`. The DCS and CTCSS cards each have a picker to turn that gate off or set it to any standard code/tone (sends [`setDCSGate`](#setdcsgate) / [`setCTCSSGate`](#setctcssgate)). The dashboard also has a **Listen** control that plays the live audio in the browser (see [Live audio](#live-audio)), and a **Processing** card with switches for auto gain, voice filter and de-emphasis plus sliders for gain and silence threshold (these send the [commands](#commands) below and stay in sync via `status`).
 
 ## Enable
 
 ```bash
 radio-pipe --stdin --api-websocket 0.0.0.0:9000
+radio-pipe --stdin -w 9000              # same as 0.0.0.0:9000 (all interfaces)
+radio-pipe --stdin -w 127.0.0.1:9000    # local connections only
 ```
 
+- `--api-websocket` accepts `host:port` or just `port`; with only a port the server binds `0.0.0.0` (all interfaces)
 - WebSocket URL format: `ws://host:port`
 - Example: `ws://127.0.0.1:9000`
 - Web dashboard: `http://127.0.0.1:9000/` (connects back to the WebSocket on the same host/port; append `?ws=host:port` to point it at a different instance)
@@ -133,7 +136,7 @@ Examples:
 ### Status (every 250ms)
 
 ```json
-{"event":"status","streamName":"dev0","source":"stdin:44100,s16le,2","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400123,"dcsGateEnabled":false,"dcs":"073","dcsPolarity":"normal","dcsGate":"open","ctcssGateEnabled":true,"ctcss":"100.0","ctcssGate":"open","rmsGate":"closed","rmsDb":-15.3,"outputDb":-100.0,"gate":"closed","gateReason":"silence","gateSeconds":1.002,"audioDetected":false,"audioDetectedSeconds":1.002,"audioReason":[],"inputBytesPerSecond":176400,"inputBufferSizeBytes":44100,"silenceThresholdDb":-50.0,"gainDb":0.0,"autoGain":false,"autoGainDb":0.0,"voiceFilter":false,"deemphasis":true,"deemphasisTau":75.0}
+{"event":"status","streamName":"dev0","source":"stdin:44100,s16le,2","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400123,"dcsGateEnabled":false,"dcsGateCode":null,"dcs":"073","dcsPolarity":"normal","dcsGate":"open","ctcssGateEnabled":true,"ctcssGateTone":"100.0","ctcss":"100.0","ctcssGate":"open","rmsGate":"closed","rmsDb":-15.3,"outputDb":-100.0,"gate":"closed","gateReason":"silence","gateSeconds":1.002,"audioDetected":false,"audioDetectedSeconds":1.002,"audioReason":[],"inputBytesPerSecond":176400,"inputBufferSizeBytes":44100,"silenceThresholdDb":-50.0,"gainDb":0.0,"autoGain":false,"autoGainDb":0.0,"voiceFilter":false,"deemphasis":true,"deemphasisTau":75.0}
 ```
 
 Sent every 250 milliseconds while the recorder is running.
@@ -146,11 +149,13 @@ Fields:
 - `recordingsPath`: absolute path to the recordings directory, or `null` if not recording to disk
 - `pid`: process ID of the radio-pipe instance
 - `apiPort`: WebSocket server port
-- `dcsGateEnabled`: `true` when `--dcs` is configured
+- `dcsGateEnabled`: `true` when a DCS gate is configured (`--dcs` or `setDCSGate`)
+- `dcsGateCode`: configured DCS gate code (octal, e.g. `"023"`), or `null` when the DCS gate is disabled
 - `dcs`: currently detected DCS code, or `null` if none is currently detected. This can be populated even when the DCS gate is disabled.
 - `dcsPolarity`: currently detected DCS polarity (`normal`, `inverted`, or `unknown`), or `null` if no DCS is currently detected
 - `dcsGate`: `open` or `closed`
-- `ctcssGateEnabled`: `true` when `--ctcss` is configured
+- `ctcssGateEnabled`: `true` when a CTCSS gate is configured (`--ctcss` or `setCTCSSGate`)
+- `ctcssGateTone`: configured CTCSS gate tone (e.g. `"100.0"`), or `null` when the CTCSS gate is disabled
 - `ctcss`: currently detected CTCSS tone, or `null` if none is currently detected. This can be populated even when the CTCSS gate is disabled.
 - `ctcssGate`: `open` or `closed`
 - `rmsGate`: RMS/silence gate (`open` when audio is loud enough, `closed` when silent)
@@ -233,6 +238,8 @@ Messages that are not valid JSON, or that omit `command`, are silently ignored.
 - `setDeemphasis`: enable/disable FM de-emphasis filter (`value` boolean, optional `tau` in µs)
 - `setGain`: set fixed post-gate gain in dB (`value` number, range -60..+60)
 - `setSilenceThreshold`: set the RMS silence threshold in dB (`value` number, range -200..0)
+- `setDCSGate`: enable/disable the DCS gate (`enabled` boolean, `code` standard octal DCS code)
+- `setCTCSSGate`: enable/disable the CTCSS gate (`enabled` boolean, `code` standard CTCSS tone in Hz)
 - `listen`: subscribe this connection to live binary audio frames (`value` boolean, optional `tap`); see [Live audio](#live-audio)
 
 All settings commands take effect immediately on the running stream; the current values are reported in every `status` event.
@@ -323,6 +330,74 @@ Response:
 
 ```json
 {"event":"commandResponse","command":"setSilenceThreshold","value":-45.0,"pid":12345,"apiPort":4040,"timestamp":1710938401234}
+```
+
+### setDCSGate
+
+Enable, change, or disable the DCS gate (the runtime equivalent of `--dcs`). Unlike the other settings commands, this one uses `enabled` and `code` fields instead of `value`.
+
+- `enabled`: `true` to gate on `code`, `false` to disable the DCS gate (`code` is then ignored)
+- `code`: octal DCS code as a string (`"023"`, `"23"`) or a JSON number whose digits are octal (`23` means `023`). Required when `enabled` is `true`. Only standard DCS codes are accepted (e.g. `024` is rejected).
+
+The gate matches both normal and inverted polarity. If the previous gate was open when the code changes or the gate is disabled, a `dcsGone` event is sent for the previous code.
+
+Request:
+
+```json
+{"command":"setDCSGate","enabled":true,"code":"023"}
+```
+
+Response (the code is echoed back normalized to 3 octal digits):
+
+```json
+{"event":"commandResponse","command":"setDCSGate","enabled":true,"code":"023","pid":12345,"apiPort":4040,"timestamp":1710938401234}
+```
+
+Disable:
+
+```json
+{"command":"setDCSGate","enabled":false}
+```
+
+```json
+{"event":"commandResponse","command":"setDCSGate","enabled":false,"code":null,"pid":12345,"apiPort":4040,"timestamp":1710938401234}
+```
+
+Error example:
+
+```json
+{"event":"commandResponse","command":"setDCSGate","error":"DCS code 024 is not a standard DCS code","pid":12345,"apiPort":4040,"timestamp":1710938401234}
+```
+
+### setCTCSSGate
+
+Enable, change, or disable the CTCSS gate (the runtime equivalent of `--ctcss`).
+
+- `enabled`: `true` to gate on `code`, `false` to disable the CTCSS gate (`code` is then ignored)
+- `code`: tone in Hz as a string (`"100.0"`) or number (`100`). Required when `enabled` is `true`. Only the 50 standard CTCSS tones (67.0–254.1 Hz) are accepted; values within 0.05 Hz of a standard tone are snapped to it.
+
+If the previous gate was open when the tone changes or the gate is disabled, a `ctcssGone` event is sent for the previous tone.
+
+Request:
+
+```json
+{"command":"setCTCSSGate","enabled":true,"code":"100.0"}
+```
+
+Response:
+
+```json
+{"event":"commandResponse","command":"setCTCSSGate","enabled":true,"code":"100.0","pid":12345,"apiPort":4040,"timestamp":1710938401234}
+```
+
+Disable:
+
+```json
+{"command":"setCTCSSGate","enabled":false}
+```
+
+```json
+{"event":"commandResponse","command":"setCTCSSGate","enabled":false,"code":null,"pid":12345,"apiPort":4040,"timestamp":1710938401234}
 ```
 
 ## Live audio

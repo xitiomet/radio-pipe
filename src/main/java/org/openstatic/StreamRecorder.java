@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -281,11 +282,15 @@ public class StreamRecorder {
             this.requiredDcsLabel = null;
             return;
         }
-        if (dcsCode < 0 || dcsCode > 0x1FF) {
-            throw new IllegalArgumentException("DCS code must be between 000 and 777 (octal)");
+        if (!DcsDetector.isStandardCode(dcsCode)) {
+            throw new IllegalArgumentException("DCS code " + formatDcsCode(dcsCode) + " is not a standard DCS code");
         }
-        this.requiredDcsCode = dcsCode;
         this.requiredDcsLabel = formatDcsCode(dcsCode);
+        this.requiredDcsCode = dcsCode;
+    }
+
+    public Integer getRequiredDcsCode() {
+        return this.requiredDcsCode;
     }
 
     public void setRequiredCtcssTone(Double toneHz) {
@@ -294,11 +299,17 @@ public class StreamRecorder {
             this.requiredCtcssLabel = null;
             return;
         }
-        if (toneHz < 50.0 || toneHz > 300.0) {
-            throw new IllegalArgumentException("CTCSS tone must be between 50.0 and 300.0 Hz");
+        Double standardTone = Double.isFinite(toneHz) ? CtcssDetector.standardTone(toneHz) : null;
+        if (standardTone == null) {
+            throw new IllegalArgumentException("CTCSS tone " + toneHz
+                    + " Hz is not a standard CTCSS tone (67.0-254.1 Hz, e.g. 100.0)");
         }
-        this.requiredCtcssToneHz = toneHz;
-        this.requiredCtcssLabel = formatCtcssTone(toneHz);
+        this.requiredCtcssLabel = formatCtcssTone(standardTone);
+        this.requiredCtcssToneHz = standardTone;
+    }
+
+    public Double getRequiredCtcssToneHz() {
+        return this.requiredCtcssToneHz;
     }
 
     public void setGateHoldSeconds(double gateHoldSeconds) {
@@ -849,12 +860,17 @@ public class StreamRecorder {
         int frameSize = processingFormat.getFrameSize();
         float frameRate = processingFormat.getFrameRate() > 0 ? processingFormat.getFrameRate() : processingFormat.getSampleRate();
         long framesForSilence = (long) (silenceDurationSeconds * frameRate);
-        boolean dcsGateEnabled = (this.requiredDcsCode != null);
-        boolean ctcssGateEnabled = (this.requiredCtcssToneHz != null);
+        // Gate settings can change at runtime (websocket setDCSGate/setCTCSSGate); the loop re-syncs these copies.
+        Integer activeDcsCode = this.requiredDcsCode;
+        Double activeCtcssToneHz = this.requiredCtcssToneHz;
+        String activeDcsLabel = (activeDcsCode == null) ? null : formatDcsCode(activeDcsCode.intValue());
+        String activeCtcssLabel = (activeCtcssToneHz == null) ? null : formatCtcssTone(activeCtcssToneHz.doubleValue());
+        boolean dcsGateEnabled = (activeDcsCode != null);
+        boolean ctcssGateEnabled = (activeCtcssToneHz != null);
         DcsDetector dcsStatusDetector = new DcsDetector(processingFormat);
         CtcssDetector ctcssStatusDetector = new CtcssDetector(processingFormat);
-        DcsDetector dcsGateDetector = dcsGateEnabled ? new DcsDetector(processingFormat, this.requiredDcsCode) : null;
-        CtcssDetector ctcssGateDetector = ctcssGateEnabled ? new CtcssDetector(processingFormat, this.requiredCtcssToneHz) : null;
+        DcsDetector dcsGateDetector = dcsGateEnabled ? new DcsDetector(processingFormat, activeDcsCode.intValue()) : null;
+        CtcssDetector ctcssGateDetector = ctcssGateEnabled ? new CtcssDetector(processingFormat, activeCtcssToneHz.doubleValue()) : null;
         boolean dcsGateOpen = !dcsGateEnabled;
         boolean ctcssGateOpen = !ctcssGateEnabled;
         long gateHoldNanos = (this.gateHoldSeconds <= 0.0)
@@ -951,6 +967,39 @@ public class StreamRecorder {
         try {
             while (running) 
             {
+                Integer requestedDcsCode = this.requiredDcsCode;
+                if (!Objects.equals(requestedDcsCode, activeDcsCode)) {
+                    if (dcsGateEnabled && dcsGateOpen) {
+                        publishEvent("dcsGone",
+                                "dcs", activeDcsLabel,
+                                "polarity", dcsGateDetector.getPolarityLabel());
+                    }
+                    activeDcsCode = requestedDcsCode;
+                    dcsGateEnabled = (activeDcsCode != null);
+                    activeDcsLabel = dcsGateEnabled ? formatDcsCode(activeDcsCode.intValue()) : null;
+                    dcsGateDetector = dcsGateEnabled ? new DcsDetector(processingFormat, activeDcsCode.intValue()) : null;
+                    dcsGateOpen = !dcsGateEnabled;
+                    dcsGateHoldUntilNanos = Long.MIN_VALUE;
+                    log("DCS", ANSI_CYAN, dcsGateEnabled
+                            ? "DCS gate changed to code " + activeDcsLabel + "."
+                            : "DCS gate disabled.");
+                }
+                Double requestedCtcssToneHz = this.requiredCtcssToneHz;
+                if (!Objects.equals(requestedCtcssToneHz, activeCtcssToneHz)) {
+                    if (ctcssGateEnabled && ctcssGateOpen) {
+                        publishEvent("ctcssGone", "ctcss", activeCtcssLabel);
+                    }
+                    activeCtcssToneHz = requestedCtcssToneHz;
+                    ctcssGateEnabled = (activeCtcssToneHz != null);
+                    activeCtcssLabel = ctcssGateEnabled ? formatCtcssTone(activeCtcssToneHz.doubleValue()) : null;
+                    ctcssGateDetector = ctcssGateEnabled ? new CtcssDetector(processingFormat, activeCtcssToneHz.doubleValue()) : null;
+                    ctcssGateOpen = !ctcssGateEnabled;
+                    ctcssGateHoldUntilNanos = Long.MIN_VALUE;
+                    log("CTCSS", ANSI_CYAN, ctcssGateEnabled
+                            ? "CTCSS gate changed to tone " + activeCtcssLabel + " Hz."
+                            : "CTCSS gate disabled.");
+                }
+
                 StreamReadResult readResult;
                 try {
                     if (inputEndOfStream) {
@@ -1219,16 +1268,16 @@ public class StreamRecorder {
                     dcsGateOpen = dcsMatch;
                     if (dcsGateOpen) {
                         log("DCS", ANSI_GREEN,
-                                "DCS " + this.requiredDcsLabel + " detected ("
+                                "DCS " + activeDcsLabel + " detected ("
                                         + dcsGateDetector.getPolarityLabel() + "), gate open.");
                             publishEvent("dcsDetected",
-                                "dcs", this.requiredDcsLabel,
+                                "dcs", activeDcsLabel,
                                 "polarity", dcsGateDetector.getPolarityLabel());
                     } else {
                         log("DCS", ANSI_YELLOW,
-                                "DCS " + this.requiredDcsLabel + " no longer detected, gate closed.");
+                                "DCS " + activeDcsLabel + " no longer detected, gate closed.");
                         publishEvent("dcsGone",
-                                "dcs", this.requiredDcsLabel,
+                                "dcs", activeDcsLabel,
                                 "polarity", dcsGateDetector.getPolarityLabel());
                     }
                 }
@@ -1236,14 +1285,14 @@ public class StreamRecorder {
                     ctcssGateOpen = ctcssMatch;
                     if (ctcssGateOpen) {
                         log("CTCSS", ANSI_GREEN,
-                                "CTCSS " + this.requiredCtcssLabel + " detected, gate open.");
+                                "CTCSS " + activeCtcssLabel + " detected, gate open.");
                             publishEvent("ctcssDetected",
-                                "ctcss", this.requiredCtcssLabel);
+                                "ctcss", activeCtcssLabel);
                     } else {
                         log("CTCSS", ANSI_YELLOW,
-                                "CTCSS " + this.requiredCtcssLabel + " no longer detected, gate closed.");
+                                "CTCSS " + activeCtcssLabel + " no longer detected, gate closed.");
                         publishEvent("ctcssGone",
-                                "ctcss", this.requiredCtcssLabel);
+                                "ctcss", activeCtcssLabel);
                     }
                 }
 
@@ -2660,6 +2709,8 @@ public class StreamRecorder {
         }
 
         String gateReasonValue = gateOpen ? "none" : (gateReason == null ? "unknown" : gateReason);
+        Integer configuredDcsCode = this.requiredDcsCode;
+        Double configuredCtcssTone = this.requiredCtcssToneHz;
         String streamName = (this.streamTitle != null) ? this.streamTitle : "unknown";
         String sourceValue = buildSourceString(stdinMode, format, streamUrl);
         long pidValue = ProcessHandle.current().pid();
@@ -2689,11 +2740,13 @@ public class StreamRecorder {
                 "pid", pidValue,
                 "apiPort", apiPortValue,
                 "dcsGateEnabled", dcsGateEnabled,
+                "dcsGateCode", (dcsGateEnabled && configuredDcsCode != null) ? formatDcsCode(configuredDcsCode) : null,
                 "dcs", currentDcsLabel,
                 "dcsPolarity", currentDcsPolarity,
                 "dcsGate", dcsGateOpen ? "open" : "closed",
                 "dcsConfidence", dcsStatusConfidence,
                 "ctcssGateEnabled", ctcssGateEnabled,
+                "ctcssGateTone", (ctcssGateEnabled && configuredCtcssTone != null) ? formatCtcssTone(configuredCtcssTone) : null,
                 "ctcss", currentCtcssLabel,
                 "ctcssGate", ctcssGateOpen ? "open" : "closed",
                 "rmsGate", rmsGateOpen ? "open" : "closed",

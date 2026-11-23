@@ -318,6 +318,11 @@ public final class DcsDetector {
         return code;
     }
 
+    /** @return true if {@code code} (0-0777) is one of the standard DCS codes this detector can decode. */
+    public static boolean isStandardCode(int code) {
+        return code >= 0 && code < VALID_DCS_CODEBOOK.length && VALID_DCS_CODEBOOK[code];
+    }
+
     private int findNormalRotation(int codeword) {
         for (int rotation = 1; rotation < CODEWORD_BITS; rotation++) {
             int rotated = ((codeword >>> rotation) | (codeword << (CODEWORD_BITS - rotation))) & CODEWORD_MASK;

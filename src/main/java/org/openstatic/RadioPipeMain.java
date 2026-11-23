@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class RadioPipeMain
 {
@@ -118,6 +119,8 @@ public class RadioPipeMain
         options.addOption(Option.builder("o").longOpt("out").hasArg().argName("DIR")
             .optionalArg(true)
             .desc("Enable Recording, and optionally specify base directory where recordings will be stored (default=$RADIOPIPE_RECORDINGS or ./recordings)").build());
+        options.addOption(Option.builder().longOpt("rec-off")
+            .desc("Disable file recording, overriding -o/--out and $RADIOPIPE_RECORDINGS").build());
         options.addOption(Option.builder("t").longOpt("threshold").hasArg().argName("DB")
                 .desc("Silence threshold in dB (default -50)").build());
         options.addOption(Option.builder("s").longOpt("silence").hasArg().argName("SECONDS")
@@ -156,8 +159,8 @@ public class RadioPipeMain
             .desc("Apply FM de-emphasis filter (default 75 µs for Americas; use 50 for Europe/Asia)").build());
         options.addOption(Option.builder("a").longOpt("auto-gain")
             .desc("Enable automatic post-gate gain boost toward a target level").build());
-        options.addOption(Option.builder("w").longOpt("api-websocket").hasArg().argName("HOST:PORT")
-            .desc("Enable websocket API server at host:port (example: 0.0.0.0:9000)").build());
+        options.addOption(Option.builder("w").longOpt("api-websocket").hasArg().argName("[HOST:]PORT")
+            .desc("Enable websocket API server at host:port, or just port to listen on all interfaces (example: 9000 or 127.0.0.1:9000)").build());
 
         try {
             cmd = parser.parse(options, args);
@@ -286,15 +289,21 @@ public class RadioPipeMain
 
             URL url = hasUrl ? new URL(cmd.getOptionValue("u")) : null;
             boolean hasOutDir = cmd.hasOption("o");
+            boolean recordingForcedOff = cmd.hasOption("rec-off");
             Path outDir = null;
             ResolvedRecordingsDirectory resolvedRecordingsDirectory = null;
             boolean useOutputDev = outputDeviceSelector != null;
             boolean outputOnlyMode = (useStdout || usePipeOutput || useOutputDev) && !hasOutDir;
-            if (!outputOnlyMode) {
+            if (!outputOnlyMode && !recordingForcedOff) {
                 resolvedRecordingsDirectory = resolveRecordingsDirectory(cmd.getOptionValue("o"));
                 outDir = ensureRecordingsDirectory(resolvedRecordingsDirectory.directory);
             }
-            logRecordingsDirectorySelection(outDir, resolvedRecordingsDirectory, useStdout, usePipeOutput, useOutputDev, hasOutDir);
+            if (recordingForcedOff) {
+                System.err.println("startup: file recording disabled (--rec-off"
+                        + (hasOutDir ? ", overriding -o/--out" : "") + ")");
+            } else {
+                logRecordingsDirectorySelection(outDir, resolvedRecordingsDirectory, useStdout, usePipeOutput, useOutputDev, hasOutDir);
+            }
             double threshold = Double.parseDouble(cmd.getOptionValue("t", "-50"));
             double silenceSeconds = Double.parseDouble(cmd.getOptionValue("s", "2"));
             float defaultSampleRate = Float.parseFloat(cmd.getOptionValue("sample-rate", "8000"));
@@ -398,7 +407,9 @@ public class RadioPipeMain
                 throw new ParseException("pipe-output-pad-delay must be >= 0 milliseconds");
             }
             if (outDir == null && onWriteProgram != null) {
-                throw new ParseException("--on-write requires file recording; provide -o when using --stdout");
+                throw new ParseException(recordingForcedOff
+                        ? "--on-write requires file recording and cannot be combined with --rec-off"
+                        : "--on-write requires file recording; provide -o when using --stdout");
             }
 
             if (!isBlank(apiWebSocketBinding)) {
@@ -708,30 +719,28 @@ public class RadioPipeMain
         System.out.println("Use --input-dev <index> or --input-dev <name-substring> to select a device.");
     }
 
+    private static final String DEFAULT_API_WEBSOCKET_HOST = "0.0.0.0";
+
+    /** Accepts {@code host:port}, {@code :port} or a bare {@code port}; a missing host binds all interfaces. */
     private static InetSocketAddress parseApiWebSocketAddress(String bindingValue) throws ParseException
     {
         if (isBlank(bindingValue)) {
-            throw new ParseException("api-websocket must be in host:port format");
+            throw new ParseException("api-websocket must be a port or host:port (example: 9000 or 0.0.0.0:9000)");
         }
 
         String normalized = bindingValue.trim();
         int separator = normalized.lastIndexOf(':');
-        if (separator <= 0 || separator == normalized.length() - 1) {
-            throw new ParseException("api-websocket must be in host:port format (example: 0.0.0.0:9000)");
-        }
-
-        String host = normalized.substring(0, separator).trim();
+        String host = (separator < 0) ? "" : normalized.substring(0, separator).trim();
         String portText = normalized.substring(separator + 1).trim();
-
         if (host.isEmpty()) {
-            throw new ParseException("api-websocket host must not be empty");
+            host = DEFAULT_API_WEBSOCKET_HOST;
         }
 
         int port;
         try {
             port = Integer.parseInt(portText);
         } catch (NumberFormatException nfe) {
-            throw new ParseException("api-websocket port must be an integer between 1 and 65535");
+            throw new ParseException("api-websocket must be a port or host:port (example: 9000 or 0.0.0.0:9000)");
         }
 
         if (port < 1 || port > 65535) {
@@ -753,8 +762,8 @@ public class RadioPipeMain
         }
 
         int parsed = Integer.parseInt(normalized, 8);
-        if (parsed < 0 || parsed > 0x1FF) {
-            throw new ParseException("dcs code is out of range");
+        if (!DcsDetector.isStandardCode(parsed)) {
+            throw new ParseException("dcs " + normalized + " is not a standard DCS code");
         }
 
         return parsed;
@@ -773,11 +782,12 @@ public class RadioPipeMain
             throw new ParseException("ctcss must be a numeric tone in Hz (example: 100.0)");
         }
 
-        if (parsed < 50.0 || parsed > 300.0) {
-            throw new ParseException("ctcss tone must be between 50.0 and 300.0 Hz");
+        Double standardTone = Double.isFinite(parsed) ? CtcssDetector.standardTone(parsed) : null;
+        if (standardTone == null) {
+            throw new ParseException("ctcss " + toneValue.trim() + " is not a standard CTCSS tone (67.0-254.1 Hz, example: 100.0)");
         }
 
-        return parsed;
+        return standardTone;
     }
 
     private static boolean parseEndianOption(String optionName, String value) throws ParseException
@@ -951,6 +961,26 @@ public class RadioPipeMain
                             "value", thresholdDb);
                     break;
                 }
+                case "setDCSGate": {
+                    boolean enabled = requireBoolean(payload, "enabled", command);
+                    recorder.setRequiredDcsCode(enabled ? requireDcsCode(payload, command) : null);
+                    Integer code = recorder.getRequiredDcsCode();
+                    apiWebSocketServer.publishEvent("commandResponse",
+                            "command", command,
+                            "enabled", code != null,
+                            "code", (code == null) ? null : String.format("%03o", code));
+                    break;
+                }
+                case "setCTCSSGate": {
+                    boolean enabled = requireBoolean(payload, "enabled", command);
+                    recorder.setRequiredCtcssTone(enabled ? requireDouble(payload, "code", command) : null);
+                    Double tone = recorder.getRequiredCtcssToneHz();
+                    apiWebSocketServer.publishEvent("commandResponse",
+                            "command", command,
+                            "enabled", tone != null,
+                            "code", (tone == null) ? null : String.format(Locale.US, "%.1f", tone));
+                    break;
+                }
                 default:
                     apiWebSocketServer.publishEvent("commandResponse",
                             "command", command,
@@ -962,6 +992,22 @@ public class RadioPipeMain
                     "command", command,
                     "error", iae.getMessage());
         }
+    }
+
+    /** Reads an octal DCS code from {@code "code"}; accepts "023"/"23" or a JSON number whose digits are octal (23). */
+    private static int requireDcsCode(JSONObject payload, String command)
+    {
+        Object raw = payload.opt("code");
+        String text = null;
+        if (raw instanceof String) {
+            text = ((String) raw).trim();
+        } else if (raw instanceof Integer || raw instanceof Long) {
+            text = raw.toString();
+        }
+        if (text == null || !text.matches("[0-7]{1,3}")) {
+            throw new IllegalArgumentException(command + " requires an octal DCS \"code\" field (example: \"023\")");
+        }
+        return Integer.parseInt(text, 8);
     }
 
     private static boolean requireBoolean(JSONObject payload, String key, String command)

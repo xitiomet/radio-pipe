@@ -36,6 +36,19 @@ public final class CtcssDetector {
         this(format, null);
     }
 
+    /**
+     * @return the standard CTCSS tone matching {@code toneHz} (within 0.05 Hz), or {@code null} if it is not a
+     *         standard tone
+     */
+    public static Double standardTone(double toneHz) {
+        for (double standard : STANDARD_TONES_HZ) {
+            if (Math.abs(standard - toneHz) < 0.05) {
+                return standard;
+            }
+        }
+        return null;
+    }
+
     public CtcssDetector(AudioFormat format, double targetHz) {
         this(format, Double.valueOf(targetHz));
     }
