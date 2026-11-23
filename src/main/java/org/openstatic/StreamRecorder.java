@@ -53,6 +53,9 @@ public class StreamRecorder {
     private static final double INPUT_BACKLOG_TRIM_TARGET_MULTIPLIER = 1.5;
     private static final double INPUT_BACKLOG_HARDCAP_MULTIPLIER = 8.0;
     private static final long PIPE_RESTART_BACKOFF_MILLIS = 10000L;
+    private static final long INPUT_DEVICE_STALL_TIMEOUT_MILLIS = 3000L;
+    private static final long INPUT_DEVICE_RETRY_MIN_MILLIS = 1000L;
+    private static final long INPUT_DEVICE_RETRY_MAX_MILLIS = 5000L;
     private static final double AUTO_GAIN_TARGET_DB = -12.0;
     private static final double AUTO_GAIN_MAX_DB = 30.0;
     private static final double AUTO_GAIN_ATTACK_DB_PER_SEC = 15.0;
@@ -665,6 +668,35 @@ public class StreamRecorder {
 
     private void runFromInputDevice() throws Exception {
         String selector = this.inputDeviceSelector;
+        long retryDelayMillis = INPUT_DEVICE_RETRY_MIN_MILLIS;
+        while (running) {
+            long bytesBefore = inputBytesTotal.get();
+            try {
+                captureFromInputDevice(selector);
+                if (running) {
+                    logError("Input device stream ended unexpectedly.");
+                }
+            } catch (Exception e) {
+                if (!running) {
+                    break;
+                }
+                logError("Input device error: " + e.getMessage());
+            }
+            if (!running) {
+                break;
+            }
+            // Only back off for repeated failures; a session that delivered audio starts over at the minimum.
+            if (inputBytesTotal.get() > bytesBefore) {
+                retryDelayMillis = INPUT_DEVICE_RETRY_MIN_MILLIS;
+            }
+            log("RETRY", ANSI_YELLOW, "Reopening input device '" + selector + "' in " + retryDelayMillis + " ms...");
+            Thread.sleep(retryDelayMillis);
+            retryDelayMillis = Math.min(INPUT_DEVICE_RETRY_MAX_MILLIS, retryDelayMillis * 2);
+        }
+    }
+
+    private void captureFromInputDevice(String selector) throws Exception {
+        // Re-resolved on every attempt: after a USB re-plug the device may come back under a new index/card.
         Mixer.Info mixerInfo = resolveInputMixerInfo(selector);
         Mixer mixer = AudioSystem.getMixer(mixerInfo);
 
@@ -712,18 +744,20 @@ public class StreamRecorder {
             log("INPUT-DEV", ANSI_CYAN,
                     "capturing from " + describeMixer(mixerInfo)
                             + " at " + describeAudioFormat(captureFormat));
-            try (AudioInputStream audio = new AudioInputStream(line)) {
+            try (AudioInputStream audio = new AudioInputStream(
+                    new CaptureLineInputStream(line, INPUT_DEVICE_STALL_TIMEOUT_MILLIS),
+                    line.getFormat(),
+                    AudioSystem.NOT_SPECIFIED)) {
                 processInput(audio);
             } finally {
-                line.stop();
-                line.close();
+                try {
+                    line.stop();
+                } finally {
+                    line.close();
+                }
             }
         } catch (LineUnavailableException lue) {
             throw new IOException("Unable to open selected input device: " + lue.getMessage(), lue);
-        }
-
-        if (running) {
-            log("STOP", ANSI_YELLOW, "Input device stream ended, recorder exiting.");
         }
     }
 
@@ -927,6 +961,7 @@ public class StreamRecorder {
         long lastBacklogTrimLogMillis = 0L;
         boolean inputDejitterPrimed = (inputDejitterTargetBytes <= 0L);
         boolean inputEndOfStream = false;
+        Exception inputReadError = null;
 
         // Delay buffer for stdout pad mode: pre-filled with silence so output is always continuous
         ArrayDeque<byte[]> stdoutPadBuffer = new ArrayDeque<>();
@@ -1014,9 +1049,10 @@ public class StreamRecorder {
 
                 if (readResult != null) {
                     if (readResult.error != null) {
-                        throw new IOException("Audio stream read failed", readResult.error);
-                    }
-                    if (readResult.endOfStream) {
+                        // Treat like end-of-stream so buffered audio is processed and the open clip is saved.
+                        inputReadError = readResult.error;
+                        inputEndOfStream = true;
+                    } else if (readResult.endOfStream) {
                         inputEndOfStream = true;
                     } else if (readResult.data != null && readResult.length > 0) {
                         inputDejitterBuffer.addLast(readResult.data);
@@ -1026,7 +1062,9 @@ public class StreamRecorder {
 
                 while (!inputEndOfStream && (readResult = readQueue.poll()) != null) {
                     if (readResult.error != null) {
-                        throw new IOException("Audio stream read failed", readResult.error);
+                        inputReadError = readResult.error;
+                        inputEndOfStream = true;
+                        break;
                     }
                     if (readResult.endOfStream) {
                         inputEndOfStream = true;
@@ -1497,6 +1535,9 @@ public class StreamRecorder {
                     }
                 }
                 chunk.reset();
+            }
+            if (inputReadError != null) {
+                throw new IOException("Audio stream read failed: " + inputReadError.getMessage(), inputReadError);
             }
         } finally {
             closeDeviceOutputSession(deviceOutputSession);

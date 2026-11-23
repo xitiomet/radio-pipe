@@ -139,6 +139,8 @@ $ ./radio-pipe --input-dev 0 \
 
 `--input-dev` accepts either a device index from `--input-devs` (example: `--input-dev 0`) or a case-insensitive name/description substring (example: `--input-dev USB`).
 
+If the input device disappears (for example a loose USB connection) or stops delivering audio for 3 seconds, radio-pipe saves any clip in progress, closes the device, and keeps trying to reopen it (1 s, 2 s, 4 s, then every 5 s) until it returns. The device is looked up again on every attempt, so a name selector such as `--input-dev USB` is more reliable than an index, which can change after the device is re-plugged. The same retry applies if the device is not present when radio-pipe starts.
+
 pipe output example (launch process and send WAV clip stream to stdin):
 ```bash
 $ ./radio-pipe -u http://example.com:8000/stream.mp3 \
