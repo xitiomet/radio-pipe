@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>radio-pipe</title>
-<link rel="icon" href="/favicon.ico">
+<link rel="icon" href="favicon.ico">
 <style>
   :root {
     --bg: #15171c;
@@ -278,14 +278,16 @@
   var PEAK_HOLD_MS = 1500;
   var PEAK_FALL_DB_PER_SEC = 12;
 
-  // Defaults to the host that served this page; override with ?ws=host:port
+  // Defaults to the host and path that served this page (so it works behind a reverse proxy
+  // like nginx at a sub-path); override with ?ws=host:port
   function resolveWsUrl() {
     var param = new URLSearchParams(location.search).get('ws');
     if (param) {
       return /^wss?:\/\//i.test(param) ? param : 'ws://' + param;
     }
+    if (!location.host) return 'ws://127.0.0.1:9000/';
     var scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
-    return scheme + (location.host || '127.0.0.1:9000');
+    return scheme + location.host + (location.pathname || '/');
   }
 
   var wsUrl = resolveWsUrl();
