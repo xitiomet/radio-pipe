@@ -84,6 +84,10 @@ public class RadioPipeMain
             .desc("List available hardware output devices and exit").build());
         options.addOption(Option.builder().longOpt("pipe-output").hasArg().argName("COMMAND")
             .desc("Launch command/process and pipe gated output audio to its stdin (repeatable)").build());
+        options.addOption(Option.builder().longOpt("pipe-output-name").hasArg().argName("NAME")
+            .desc("Display name for the next --pipe-output entry, shown on the web dashboard (default is the command; place before the --pipe-output it names)").build());
+        options.addOption(Option.builder().longOpt("pipe-output-disabled")
+            .desc("Start the next --pipe-output entry disabled; enable it later from the web dashboard or websocket API (place before the --pipe-output it applies to)").build());
         options.addOption(Option.builder().longOpt("pipe-output-raw")
             .desc("Write gated audio to --pipe-output commands as raw PCM bytes instead of WAV clips").build());
         options.addOption(Option.builder().longOpt("pipe-output-rate").hasArg().argName("HZ")
@@ -272,6 +276,9 @@ public class RadioPipeMain
             }
             if (pipeOutputRaw && (pipeCommands == null || pipeCommands.length == 0)) {
                 throw new ParseException("--pipe-output-raw requires at least one --pipe-output command");
+            }
+            if ((cmd.hasOption("pipe-output-name") || cmd.hasOption("pipe-output-disabled")) && !usePipeOutput) {
+                throw new ParseException("--pipe-output-name/--pipe-output-disabled require a following --pipe-output command");
             }
             if (pipeInputRaw && !usePipeInput) {
                 throw new ParseException("--pipe-input-raw requires --pipe-input <COMMAND>");
@@ -981,6 +988,17 @@ public class RadioPipeMain
                             "code", (tone == null) ? null : String.format(Locale.US, "%.1f", tone));
                     break;
                 }
+                case "setPipeOutput": {
+                    int index = requireInt(payload, "index", command);
+                    boolean enabled = requireBoolean(payload, "enabled", command);
+                    StreamRecorder.PipeOutputTarget target = recorder.setPipeOutputEnabled(index, enabled);
+                    apiWebSocketServer.publishEvent("commandResponse",
+                            "command", command,
+                            "index", index,
+                            "name", target.getName(),
+                            "enabled", target.isEnabled());
+                    break;
+                }
                 default:
                     apiWebSocketServer.publishEvent("commandResponse",
                             "command", command,
@@ -1049,6 +1067,20 @@ public class RadioPipeMain
         throw new IllegalArgumentException(command + " requires a numeric \"" + key + "\" field");
     }
 
+    private static int requireInt(JSONObject payload, String key, String command)
+    {
+        double value;
+        try {
+            value = requireDouble(payload, key, command);
+        } catch (IllegalArgumentException iae) {
+            throw new IllegalArgumentException(command + " requires an integer \"" + key + "\" field");
+        }
+        if (value != Math.rint(value) || value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(command + " requires an integer \"" + key + "\" field");
+        }
+        return (int) value;
+    }
+
     private static List<StreamRecorder.PipeOutputTarget> parsePipeOutputTargetsInOrder(String[] args,
                                                                                        float defaultSampleRate,
                                                                                        int defaultChannels,
@@ -1066,6 +1098,9 @@ public class RadioPipeMain
         boolean currentRaw = defaultRawMode;
         boolean currentPad = defaultPadMode;
         long currentPadDelayMillis = defaultPadDelayMillis;
+        // Name/disabled are one-shot: they apply to the next --pipe-output only.
+        String pendingName = null;
+        boolean pendingDisabled = false;
 
         for (int i = 0; i < args.length; i++) {
             String token = args[i];
@@ -1086,7 +1121,7 @@ public class RadioPipeMain
                     if (isBlank(commandValue)) {
                         throw new ParseException("pipe-output command must not be empty");
                     }
-                    targets.add(buildPipeOutputTarget(
+                    StreamRecorder.PipeOutputTarget target = buildPipeOutputTarget(
                             commandValue,
                             currentRaw,
                             currentRate,
@@ -1095,9 +1130,27 @@ public class RadioPipeMain
                             currentBigEndian,
                             currentUnsigned,
                             currentPad,
-                            currentPadDelayMillis));
+                            currentPadDelayMillis);
+                    targets.add(target.withName(pendingName).withEnabled(!pendingDisabled));
+                    pendingName = null;
+                    pendingDisabled = false;
                     break;
                 }
+                case "--pipe-output-name": {
+                    String value = (inlineValue != null) ? inlineValue : ((i + 1) < args.length ? args[++i] : null);
+                    if (isBlank(value)) {
+                        throw new ParseException("pipe-output-name must not be empty");
+                    }
+                    if (pendingName != null) {
+                        throw new ParseException("--pipe-output-name given twice before a --pipe-output; "
+                                + "place each --pipe-output-name directly before the --pipe-output it names");
+                    }
+                    pendingName = value.trim();
+                    break;
+                }
+                case "--pipe-output-disabled":
+                    pendingDisabled = true;
+                    break;
                 case "--pipe-output-raw":
                     currentRaw = true;
                     break;
@@ -1183,6 +1236,11 @@ public class RadioPipeMain
                 default:
                     break;
             }
+        }
+
+        if (pendingName != null || pendingDisabled) {
+            throw new ParseException("--pipe-output-name/--pipe-output-disabled must come before the --pipe-output "
+                    + "they apply to (found after the last --pipe-output)");
         }
 
         return targets;

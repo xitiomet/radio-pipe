@@ -2,7 +2,7 @@
 
 When `--api-websocket [host:]port` (or `-w`) is provided, Radio Pipe starts an embedded WebSocket server and publishes real-time JSON event messages.
 
-The same port also answers plain HTTP `GET` requests and serves a built-in web dashboard, so you can open `http://host:port/` in a browser to see the stream name, gate states (overall, DCS, CTCSS, RMS) and VU meters for `rmsDb` and `outputDb`. The DCS and CTCSS cards each have a picker to turn that gate off or set it to any standard code/tone (sends [`setDCSGate`](#setdcsgate) / [`setCTCSSGate`](#setctcssgate)). The dashboard also has a **Listen** control that plays the live audio in the browser (see [Live audio](#live-audio)), and a **Processing** card with switches for auto gain, voice filter and de-emphasis plus sliders for gain and silence threshold (these send the [commands](#commands) below and stay in sync via `status`).
+The same port also answers plain HTTP `GET` requests and serves a built-in web dashboard, so you can open `http://host:port/` in a browser to see the stream name, gate states (overall, DCS, CTCSS, RMS) and VU meters for `rmsDb` and `outputDb`. The DCS and CTCSS cards each have a picker to turn that gate off or set it to any standard code/tone (sends [`setDCSGate`](#setdcsgate) / [`setCTCSSGate`](#setctcssgate)). The dashboard also has a **Listen** control that plays the live audio in the browser (see [Live audio](#live-audio)), a **Processing** card with switches for auto gain, voice filter and de-emphasis plus sliders for gain and silence threshold (these send the [commands](#commands) below and stay in sync via `status`), and, when `--pipe-output` is used, a **Pipe outputs** card listing each pipe output by its `--pipe-output-name` (or command) with a switch to enable/disable it (sends [`setPipeOutput`](#setpipeoutput)).
 
 ## Enable
 
@@ -136,7 +136,7 @@ Examples:
 ### Status (every 250ms)
 
 ```json
-{"event":"status","streamName":"dev0","source":"stdin:44100,s16le,2","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400123,"dcsGateEnabled":false,"dcsGateCode":null,"dcs":"073","dcsPolarity":"normal","dcsGate":"open","ctcssGateEnabled":true,"ctcssGateTone":"100.0","ctcss":"100.0","ctcssGate":"open","rmsGate":"closed","rmsDb":-15.3,"outputDb":-100.0,"gate":"closed","gateReason":"silence","gateSeconds":1.002,"audioDetected":false,"audioDetectedSeconds":1.002,"audioReason":[],"inputBytesPerSecond":176400,"inputBufferSizeBytes":44100,"silenceThresholdDb":-50.0,"gainDb":0.0,"autoGain":false,"autoGainDb":0.0,"voiceFilter":false,"deemphasis":true,"deemphasisTau":75.0}
+{"event":"status","streamName":"dev0","source":"stdin:44100,s16le,2","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400123,"dcsGateEnabled":false,"dcsGateCode":null,"dcs":"073","dcsPolarity":"normal","dcsGate":"open","ctcssGateEnabled":true,"ctcssGateTone":"100.0","ctcss":"100.0","ctcssGate":"open","rmsGate":"closed","rmsDb":-15.3,"outputDb":-100.0,"gate":"closed","gateReason":"silence","gateSeconds":1.002,"audioDetected":false,"audioDetectedSeconds":1.002,"audioReason":[],"inputBytesPerSecond":176400,"inputBufferSizeBytes":44100,"silenceThresholdDb":-50.0,"gainDb":0.0,"autoGain":false,"autoGainDb":0.0,"voiceFilter":false,"deemphasis":true,"deemphasisTau":75.0,"pipeOutputs":[{"index":0,"name":"Shack speaker","command":"aplay -D pulse","mode":"wav","enabled":true,"running":true},{"index":1,"name":null,"command":"ffplay -autoexit -nodisp -i -","mode":"wav","enabled":false,"running":false}]}
 ```
 
 Sent every 250 milliseconds while the recorder is running.
@@ -175,6 +175,13 @@ Fields:
 - `voiceFilter`: `true` when the voice band-pass filter is enabled
 - `deemphasis`: `true` when the FM de-emphasis filter is enabled
 - `deemphasisTau`: de-emphasis time constant in µs that applies when de-emphasis is enabled
+- `pipeOutputs`: one entry per `--pipe-output`, in command-line order (empty array when none are configured). Each entry has:
+  - `index`: position in command-line order, starting at `0` (used by [`setPipeOutput`](#setpipeoutput))
+  - `name`: display name from `--pipe-output-name`, or `null` when none was given (the dashboard then shows `command`)
+  - `command`: the launched command
+  - `mode`: `wav` (WAV clip stream) or `raw` (raw PCM stream)
+  - `enabled`: `false` when started with `--pipe-output-disabled` or switched off via `setPipeOutput`
+  - `running`: `true` while the command's process is alive (a disabled pipe output is never running; an enabled one may briefly be `false` while it is being restarted)
 
 ## Example sequence
 
@@ -240,6 +247,7 @@ Messages that are not valid JSON, or that omit `command`, are silently ignored.
 - `setSilenceThreshold`: set the RMS silence threshold in dB (`value` number, range -200..0)
 - `setDCSGate`: enable/disable the DCS gate (`enabled` boolean, `code` standard octal DCS code)
 - `setCTCSSGate`: enable/disable the CTCSS gate (`enabled` boolean, `code` standard CTCSS tone in Hz)
+- `setPipeOutput`: enable/disable a `--pipe-output` command (`index` integer, `enabled` boolean)
 - `listen`: subscribe this connection to live binary audio frames (`value` boolean, optional `tap`); see [Live audio](#live-audio)
 
 All settings commands take effect immediately on the running stream; the current values are reported in every `status` event.
@@ -398,6 +406,33 @@ Disable:
 
 ```json
 {"event":"commandResponse","command":"setCTCSSGate","enabled":false,"code":null,"pid":12345,"apiPort":4040,"timestamp":1710938401234}
+```
+
+### setPipeOutput
+
+Enable or disable one of the `--pipe-output` commands (the runtime equivalent of `--pipe-output-disabled`). Like the gate commands, this uses named fields instead of `value`.
+
+- `index`: which pipe output, numbered from `0` in command-line order (matches `index` in the `status` event's `pipeOutputs`)
+- `enabled`: `true` to launch the command and send it audio, `false` to stop it
+
+Disabling closes the command's stdin and stops its process (it is not restarted while disabled). Enabling launches the command again right away.
+
+Request:
+
+```json
+{"command":"setPipeOutput","index":1,"enabled":true}
+```
+
+Response (`name` is the `--pipe-output-name`, or `null` if none was given):
+
+```json
+{"event":"commandResponse","command":"setPipeOutput","index":1,"name":"ffplay monitor","enabled":true,"pid":12345,"apiPort":4040,"timestamp":1710938401234}
+```
+
+Error example:
+
+```json
+{"event":"commandResponse","command":"setPipeOutput","error":"pipe output index 5 is out of range (0-1)","pid":12345,"apiPort":4040,"timestamp":1710938401234}
 ```
 
 ## Live audio

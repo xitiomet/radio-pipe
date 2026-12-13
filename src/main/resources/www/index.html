@@ -115,6 +115,22 @@
   .sliders input[type=range] { width: 100%; accent-color: var(--open); }
   #thresholdSlider { accent-color: #4aa3ff; }
 
+  .pipes[hidden] { display: none; }
+  #pipeError { color: var(--closed); text-transform: none; letter-spacing: 0; }
+  .pipe-list { flex: 1 1 100%; display: flex; flex-direction: column; gap: 12px; }
+  .pipe-label { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .pipe-label .pipe-name { word-break: break-word; }
+  .pipe-label small { margin-left: 0; word-break: break-all; }
+  .pipe-state {
+    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+    font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted);
+  }
+  .pipe-state::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--off); }
+  .pipe-state.running { color: var(--open); }
+  .pipe-state.running::before { background: var(--open); box-shadow: 0 0 6px var(--open); }
+  .pipe-state.waiting { color: var(--warn); }
+  .pipe-state.waiting::before { background: var(--warn); }
+
   .listen {
     background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 10px;
     padding: 12px 16px; margin-bottom: 20px;
@@ -258,6 +274,11 @@
                data-command="setSilenceThreshold" data-field="silenceThresholdDb" aria-label="Silence threshold in dB">
       </div>
     </div>
+  </section>
+
+  <section class="controls pipes" id="pipes" hidden>
+    <h2><span>Pipe outputs</span><span id="pipeError"></span></h2>
+    <div class="pipe-list" id="pipeList"></div>
   </section>
 
   <footer>
@@ -542,6 +563,7 @@
     meters.output.target = s.outputDb;
     applyControls(s);
     applyGateSelects(s);
+    applyPipeOutputs(s);
   }
 
   // ---- Processing controls ------------------------------------------------
@@ -627,6 +649,11 @@
   }
 
   function applyCommandResponse(r) {
+    if (r.command === 'setPipeOutput') {
+      pipeError.textContent = r.error || '';
+      if (r.error) pipeRows.forEach(function (row) { row.lastUserAt = 0; });
+      return;
+    }
     var gateSelect = gateSelects.filter(function (g) { return g.dataset.command === r.command; })[0];
     if (gateSelect) {
       gateSelect.errorEl.textContent = r.error || '';
@@ -693,6 +720,70 @@
       var code = s[select.statusFields[1]];
       if (code === undefined || now - select.lastUserAt < CONTROL_HOLD_MS) return;
       select.value = enabled && code ? code : '';
+    });
+  }
+
+  // ---- Pipe outputs (--pipe-output) ---------------------------------------
+  var pipesSection = document.getElementById('pipes');
+  var pipeList = document.getElementById('pipeList');
+  var pipeError = document.getElementById('pipeError');
+  var pipeRows = [];
+  var pipeSignature = '';
+
+  function makeEl(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function renderPipeState(row, enabled, running) {
+    var state = !enabled ? 'off' : running ? 'running' : 'waiting';
+    row.stateEl.className = 'pipe-state ' + state;
+    row.stateEl.textContent = !enabled ? 'Disabled' : running ? 'Running' : 'Not running';
+  }
+
+  function buildPipeRows(list) {
+    pipeList.textContent = '';
+    pipeRows = list.map(function (p) {
+      var label = makeEl('label', 'switch pipe');
+      var input = makeEl('input');
+      input.type = 'checkbox';
+      var text = makeEl('span', 'pipe-label');
+      text.appendChild(makeEl('span', 'pipe-name', p.name || p.command));
+      text.appendChild(makeEl('small', null, (p.mode === 'raw' ? 'raw PCM' : 'WAV clips') + (p.name ? ' \u00b7 ' + p.command : '')));
+      var row = { index: p.index, input: input, stateEl: makeEl('span', 'pipe-state'), running: false, lastUserAt: 0 };
+      label.appendChild(input);
+      label.appendChild(makeEl('span', 'track'));
+      label.appendChild(text);
+      label.appendChild(row.stateEl);
+      pipeList.appendChild(label);
+      input.addEventListener('change', function () {
+        row.lastUserAt = performance.now();
+        pipeError.textContent = '';
+        renderPipeState(row, input.checked, row.running);
+        if (socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ command: 'setPipeOutput', index: row.index, enabled: input.checked }));
+        }
+      });
+      return row;
+    });
+  }
+
+  function applyPipeOutputs(s) {
+    var list = Array.isArray(s.pipeOutputs) ? s.pipeOutputs : [];
+    pipesSection.hidden = list.length === 0;
+    var signature = JSON.stringify(list.map(function (p) { return [p.index, p.name, p.command, p.mode]; }));
+    if (signature !== pipeSignature) {
+      pipeSignature = signature;
+      buildPipeRows(list);
+    }
+    var now = performance.now();
+    list.forEach(function (p, i) {
+      var row = pipeRows[i];
+      row.running = !!p.running;
+      if (now - row.lastUserAt >= CONTROL_HOLD_MS) row.input.checked = !!p.enabled;
+      renderPipeState(row, row.input.checked, row.running);
     });
   }
 

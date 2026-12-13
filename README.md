@@ -13,8 +13,8 @@ For those concerned that this project is coded in Java, the application does not
 * Supports optional DCS/CTCSS gating for tone/code-controlled recording
 * Can emit gated audio to stdout as WAV clips or raw PCM (`--stdout` / `--stdout-raw`)
 * Can play gated audio directly to a selected hardware output device (`--output-dev`, `--output-devs`)
-* Can launch one or more pipe commands and stream output audio to each command stdin (`--pipe-output` / `--pipe-output-raw`)
-* Can publish real-time recorder events over simple JSON WebSocket (`--api-websocket [host:]port`) allowing you to trigger other applications or detect unknown DCS/CTCSS tones. The same port serves a built-in web dashboard (`http://host:port/`) with gate states (including pickers to set or disable the DCS/CTCSS gates), VU meters, a **Listen** button for live in-browser audio (gated output or raw input), and live controls for gain, auto gain, voice filter, de-emphasis and silence threshold.
+* Can launch one or more pipe commands and stream output audio to each command stdin (`--pipe-output` / `--pipe-output-raw`); each one can be given a display name (`--pipe-output-name`), start disabled (`--pipe-output-disabled`), and be switched on/off live from the web dashboard
+* Can publish real-time recorder events over simple JSON WebSocket (`--api-websocket [host:]port`) allowing you to trigger other applications or detect unknown DCS/CTCSS tones. The same port serves a built-in web dashboard (`http://host:port/`) with gate states (including pickers to set or disable the DCS/CTCSS gates), VU meters, a **Listen** button for live in-browser audio (gated output or raw input), live controls for gain, auto gain, voice filter, de-emphasis and silence threshold, and enable/disable switches for each `--pipe-output`.
 * Writes date-organized clips with stream metadata and timestamped filenames
 * Supports post-write automation hooks (`--on-write`) for conversion/upload workflows
 * Includes PHP tools for browsing recordings and managing RTL-SDR pipelines
@@ -158,17 +158,40 @@ $ ./radio-pipe -u http://example.com:8000/stream.mp3 \
 
 By default, `--pipe-output` writes a WAV clip payload when a clip closes. If a pipe process exits, RadioPipe will try to restart it automatically. When using `--pipe-output` without `-o`, recordings are not written to disk (pipe-output-only mode).
 
+named pipe outputs, one starting disabled (toggle them from the dashboard at `http://host:9000/`):
+```bash
+$ ./radio-pipe -u http://example.com:8000/stream.mp3 \
+  --api-websocket 9000 \
+  --pipe-output-name "Shack speaker" \
+  --pipe-output "aplay -D pulse" \
+  --pipe-output-name "ffplay monitor" \
+  --pipe-output-disabled \
+  --pipe-output "ffplay -autoexit -nodisp -i -"
+```
+
+`--pipe-output-name` sets the label shown on the web dashboard's **Pipe outputs** card (without it, the command itself is shown). `--pipe-output-disabled` makes that pipe output start switched off: its command is not launched until you enable it from the dashboard (or the [`setPipeOutput`](websocket.MD#setpipeoutput) WebSocket command). Disabling a running pipe output closes its stdin and stops the command; enabling it launches the command again.
+
+### Ordering `--pipe-output` options
+
+Pipe output options are read left to right, so with more than one `--pipe-output` their position matters. Put an entry's options **before** its `--pipe-output`:
+
+* `--pipe-output-name` and `--pipe-output-disabled` apply only to the **next** `--pipe-output`. Placing one after the last `--pipe-output` (or repeating `--pipe-output-name` before a single entry) is an error.
+* `--pipe-output-rate`, `--pipe-output-channels`, `--pipe-output-bits`, `--pipe-output-endian`, `--pipe-output-unsigned` and `--pipe-output-pad-delay` apply to **every** `--pipe-output` after them, until set again.
+* `--pipe-output-raw` and `--pipe-output-pad` apply to **all** pipe outputs wherever they appear (any raw format flag also switches all pipe outputs to raw).
+
+Pipe outputs are numbered from `0` in command-line order; that number is the `index` used by the WebSocket API.
+
 raw pipe output example (explicit PCM format):
 ```bash
 $ ./radio-pipe -u http://example.com:8000/stream.mp3 \
   -o ./recordings \
-  --pipe-output "aplay -f S16_LE -r 8000 -c 1" \
   --pipe-output-raw \
   --pipe-output-pad \
   --pipe-output-pad-delay 500 \
   --pipe-output-rate 8000 \
   --pipe-output-channels 1 \
-  --pipe-output-bits 16
+  --pipe-output-bits 16 \
+  --pipe-output "aplay -f S16_LE -r 8000 -c 1"
 ```
 
 `--pipe-output` is always WAV clip output. Use `--pipe-output-raw` to send raw PCM stream to the same pipe commands. Raw format flags are `--pipe-output-rate`, `--pipe-output-channels`, `--pipe-output-bits`, `--pipe-output-endian`, and `--pipe-output-unsigned`. Use `--pipe-output-pad` to emit silence while input stalls (with optional `--pipe-output-pad-delay` buffer, default 500 ms).

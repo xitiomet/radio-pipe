@@ -1,5 +1,7 @@
 package org.openstatic;
 
+import org.json.JSONObject;
+
 import javax.sound.sampled.*;
 import java.io.*;
 import java.net.HttpURLConnection;
@@ -12,6 +14,7 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -95,6 +98,7 @@ public class StreamRecorder {
     private volatile boolean deviceOutputConversionWarned;
     private volatile boolean deviceConfigLogged;
     private final List<PipeOutputTarget> pipeOutputTargets;
+    private volatile List<PipeOutputSession> activePipeSessions = Collections.emptyList();
     private volatile boolean pipeConfigLogged;
     private volatile String pipeInputCommand;
     private volatile boolean pipeInputRawMode;
@@ -422,17 +426,36 @@ public class StreamRecorder {
         List<PipeOutputTarget> remappedTargets = new ArrayList<>(this.pipeOutputTargets.size());
         for (PipeOutputTarget existing : this.pipeOutputTargets) {
             if (!rawMode) {
-                remappedTargets.add(PipeOutputTarget.wav(existing.command));
+                remappedTargets.add(new PipeOutputTarget(existing.command, existing.name, existing.enabled,
+                        false, null, false, 0L));
             } else {
                 if (rawFormat == null) {
                     throw new IllegalArgumentException("pipe raw mode requires a format");
                 }
-                remappedTargets.add(PipeOutputTarget.raw(existing.command, rawFormat, padMode, padDelayMillis));
+                remappedTargets.add(new PipeOutputTarget(existing.command, existing.name, existing.enabled,
+                        true, rawFormat, padMode, padDelayMillis));
             }
         }
         this.pipeOutputTargets.clear();
         this.pipeOutputTargets.addAll(remappedTargets);
         this.pipeConfigLogged = false;
+    }
+
+    /**
+     * Enables or disables a configured pipe output (index in command-line order). The processing loop
+     * stops a disabled command's process and relaunches it once re-enabled.
+     */
+    public PipeOutputTarget setPipeOutputEnabled(int index, boolean enabled) {
+        int count = this.pipeOutputTargets.size();
+        if (count == 0) {
+            throw new IllegalArgumentException("no pipe outputs are configured");
+        }
+        if (index < 0 || index >= count) {
+            throw new IllegalArgumentException("pipe output index " + index + " is out of range (0-" + (count - 1) + ")");
+        }
+        PipeOutputTarget target = this.pipeOutputTargets.get(index);
+        target.enabled = enabled;
+        return target;
     }
 
     public void setPipeInput(String command, boolean rawMode, AudioFormat rawFormat) {
@@ -977,6 +1000,7 @@ public class StreamRecorder {
             deviceOutputSession = openDeviceOutputSession(processingFormat, clipOutputFormat);
         }
         List<PipeOutputSession> pipeSessions = openPipeOutputSessions(frameRate, frameSize);
+        this.activePipeSessions = pipeSessions;
 
         BlockingQueue<StreamReadResult> readQueue = new LinkedBlockingQueue<>();
         Thread readerThread = new Thread(() -> {
@@ -1034,6 +1058,7 @@ public class StreamRecorder {
                             ? "CTCSS gate changed to tone " + activeCtcssLabel + " Hz."
                             : "CTCSS gate disabled.");
                 }
+                syncPipeOutputSessions(pipeSessions, frameRate, frameSize);
 
                 StreamReadResult readResult;
                 try {
@@ -1541,6 +1566,7 @@ public class StreamRecorder {
             }
         } finally {
             closeDeviceOutputSession(deviceOutputSession);
+            this.activePipeSessions = Collections.emptyList();
             closePipeOutputSessions(pipeSessions);
         }
     }
@@ -1619,10 +1645,11 @@ public class StreamRecorder {
         }
 
         for (PipeOutputTarget target : this.pipeOutputTargets) {
+            String startState = target.enabled ? "" : " [disabled at startup]";
             if (target.rawMode) {
                 log("PIPE", ANSI_CYAN,
-                        "pipe output enabled (raw PCM): " + target.command
-                                + " | " + describeAudioFormat(target.rawFormat));
+                        "pipe output configured (raw PCM): " + target.describe()
+                                + " | " + describeAudioFormat(target.rawFormat) + startState);
                 if (target.padMode) {
                     log("PIPE", ANSI_CYAN,
                             "pipe pad enabled for command: " + target.command
@@ -1630,10 +1657,29 @@ public class StreamRecorder {
                 }
             } else {
                 log("PIPE", ANSI_CYAN,
-                        "pipe output enabled (WAV clip stream): " + target.command);
+                        "pipe output configured (WAV clip stream): " + target.describe() + startState);
             }
         }
         this.pipeConfigLogged = true;
+    }
+
+    private List<JSONObject> buildPipeOutputsStatus() {
+        List<PipeOutputSession> sessions = this.activePipeSessions;
+        List<JSONObject> entries = new ArrayList<>(this.pipeOutputTargets.size());
+        for (int i = 0; i < this.pipeOutputTargets.size(); i++) {
+            PipeOutputTarget target = this.pipeOutputTargets.get(i);
+            PipeOutputSession session = (i < sessions.size() && sessions.get(i).target == target) ? sessions.get(i) : null;
+            Process process = (session == null) ? null : session.process;
+            JSONObject entry = new JSONObject();
+            entry.put("index", i);
+            entry.put("name", (target.name == null) ? JSONObject.NULL : target.name);
+            entry.put("command", target.command);
+            entry.put("mode", target.rawMode ? "raw" : "wav");
+            entry.put("enabled", target.enabled);
+            entry.put("running", process != null && process.isAlive());
+            entries.add(entry);
+        }
+        return entries;
     }
 
     private void logGainConfiguration() {
@@ -1834,7 +1880,7 @@ public class StreamRecorder {
             return false;
         }
         for (PipeOutputSession session : sessions) {
-            if (session != null && !session.target.rawMode) {
+            if (session != null && session.active && !session.target.rawMode) {
                 return true;
             }
         }
@@ -1849,7 +1895,7 @@ public class StreamRecorder {
             return;
         }
         for (PipeOutputSession session : sessions) {
-            if (session == null || !session.target.rawMode || !session.target.padMode) {
+            if (session == null || !session.active || !session.target.rawMode || !session.target.padMode) {
                 continue;
             }
             session.rawPadBuffer.addLast(Arrays.copyOf(padSilence, padBytes));
@@ -1867,7 +1913,7 @@ public class StreamRecorder {
         }
 
         for (PipeOutputSession session : sessions) {
-            if (session == null || !session.target.rawMode) {
+            if (session == null || !session.active || !session.target.rawMode) {
                 continue;
             }
 
@@ -1887,18 +1933,77 @@ public class StreamRecorder {
         List<PipeOutputSession> sessions = new ArrayList<>();
         for (PipeOutputTarget target : this.pipeOutputTargets) {
             PipeOutputSession session = new PipeOutputSession(target);
-            if (!restartPipeSession(session, "startup")) {
-                session.nextRestartAttemptAtMillis = System.currentTimeMillis() + PIPE_RESTART_BACKOFF_MILLIS;
-            }
-            if (target.rawMode && target.padMode) {
-                long targetBytes = Math.round(target.padDelayMillis / 1000.0 * frameRate) * frameSize;
-                if (targetBytes > 0) {
-                    session.rawPadBuffer.addLast(new byte[(int) targetBytes]);
+            session.active = target.enabled;
+            if (session.active) {
+                if (!restartPipeSession(session, "startup")) {
+                    session.nextRestartAttemptAtMillis = System.currentTimeMillis() + PIPE_RESTART_BACKOFF_MILLIS;
                 }
+                primePipePadBuffer(session, frameRate, frameSize);
             }
             sessions.add(session);
         }
         return sessions;
+    }
+
+    private static void primePipePadBuffer(PipeOutputSession session, float frameRate, int frameSize) {
+        session.rawPadBuffer.clear();
+        PipeOutputTarget target = session.target;
+        if (target.rawMode && target.padMode) {
+            long targetBytes = Math.round(target.padDelayMillis / 1000.0 * frameRate) * frameSize;
+            if (targetBytes > 0) {
+                session.rawPadBuffer.addLast(new byte[(int) targetBytes]);
+            }
+        }
+    }
+
+    /** Applies enable/disable requests (from the websocket API) on the processing thread. */
+    private void syncPipeOutputSessions(List<PipeOutputSession> sessions, float frameRate, int frameSize) {
+        for (PipeOutputSession session : sessions) {
+            boolean wanted = session.target.enabled;
+            if (wanted == session.active) {
+                continue;
+            }
+            session.active = wanted;
+            if (wanted) {
+                log("PIPE", ANSI_CYAN, "pipe output enabled: " + session.target.describe());
+                primePipePadBuffer(session, frameRate, frameSize);
+                restartPipeSession(session, "enabled");
+            } else {
+                log("PIPE", ANSI_CYAN, "pipe output disabled, stopping command: " + session.target.describe());
+                stopPipeSession(session);
+            }
+        }
+    }
+
+    private void stopPipeSession(PipeOutputSession session) {
+        OutputStream stdin = session.stdin;
+        Process process = session.process;
+        session.stdin = null;
+        session.process = null;
+        session.broken = false;
+        session.nextRestartAttemptAtMillis = 0L;
+        session.rawPadBuffer.clear();
+        if (stdin != null) {
+            try {
+                stdin.close();
+            } catch (IOException ignored) {
+                // Best effort.
+            }
+        }
+        if (process != null) {
+            // Let the command exit on EOF, but wait off the audio thread so other outputs keep flowing.
+            Thread reaper = new Thread(() -> {
+                try {
+                    if (!process.waitFor(1500L, TimeUnit.MILLISECONDS)) {
+                        process.destroy();
+                    }
+                } catch (InterruptedException interruptedException) {
+                    process.destroy();
+                }
+            }, "pipe-output-stop");
+            reaper.setDaemon(true);
+            reaper.start();
+        }
     }
 
     private PipeOutputSession openPipeOutputSession(PipeOutputTarget target) throws IOException {
@@ -1973,7 +2078,7 @@ public class StreamRecorder {
         }
 
         for (PipeOutputSession session : sessions) {
-            if (!session.target.rawMode) {
+            if (session.active && !session.target.rawMode) {
                 writePipeBytes(session, wavBytes, 0, wavBytes.length, "WAV clip");
             }
         }
@@ -2063,7 +2168,7 @@ public class StreamRecorder {
     }
 
     private boolean ensurePipeSessionReady(PipeOutputSession session, String modeDescription) {
-        if (session == null) {
+        if (session == null || !session.active) {
             return false;
         }
 
@@ -2807,7 +2912,8 @@ public class StreamRecorder {
                 "autoGainDb", this.autoGainEnabled ? Math.round(this.smoothedAutoGainDb * 10.0) / 10.0 : 0.0,
                 "voiceFilter", this.voiceFilterEnabled,
                 "deemphasis", this.deemphasisEnabled,
-                "deemphasisTau", Math.round(this.deemphasisTau * 1.0e6 * 1000.0) / 1000.0);
+                "deemphasisTau", Math.round(this.deemphasisTau * 1.0e6 * 1000.0) / 1000.0,
+                "pipeOutputs", buildPipeOutputsStatus());
         return nowNanos + TimeUnit.MILLISECONDS.toNanos(250L);
     }
 
@@ -3081,17 +3187,24 @@ public class StreamRecorder {
 
     public static final class PipeOutputTarget {
         private final String command;
+        private final String name;
         private final boolean rawMode;
         private final AudioFormat rawFormat;
         private final boolean padMode;
         private final long padDelayMillis;
+        // Initial state when configuring; on the recorder's own copy it is the live, runtime-toggled state.
+        private volatile boolean enabled;
 
         private PipeOutputTarget(String command,
+                                 String name,
+                                 boolean enabled,
                                  boolean rawMode,
                                  AudioFormat rawFormat,
                                  boolean padMode,
                                  long padDelayMillis) {
             this.command = command;
+            this.name = isBlank(name) ? null : name.trim();
+            this.enabled = enabled;
             this.rawMode = rawMode;
             this.rawFormat = rawFormat;
             this.padMode = rawMode && padMode;
@@ -3099,7 +3212,7 @@ public class StreamRecorder {
         }
 
         public static PipeOutputTarget wav(String command) {
-            return new PipeOutputTarget(command, false, null, false, 0L);
+            return new PipeOutputTarget(command, null, true, false, null, false, 0L);
         }
 
         public static PipeOutputTarget raw(String command,
@@ -3109,15 +3222,42 @@ public class StreamRecorder {
             if (rawFormat == null) {
                 throw new IllegalArgumentException("pipe raw mode requires a format");
             }
-            return new PipeOutputTarget(command, true, rawFormat, padMode, padDelayMillis);
+            return new PipeOutputTarget(command, null, true, true, rawFormat, padMode, padDelayMillis);
+        }
+
+        /** Returns a copy with a display name (blank clears it, falling back to the command). */
+        public PipeOutputTarget withName(String displayName) {
+            return new PipeOutputTarget(command, displayName, enabled, rawMode, rawFormat, padMode, padDelayMillis);
+        }
+
+        /** Returns a copy that starts enabled or disabled. */
+        public PipeOutputTarget withEnabled(boolean startEnabled) {
+            return new PipeOutputTarget(command, name, startEnabled, rawMode, rawFormat, padMode, padDelayMillis);
+        }
+
+        public String getCommand() {
+            return command;
+        }
+
+        /** Configured display name, or {@code null} when none was given. */
+        public String getName() {
+            return name;
+        }
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        private String describe() {
+            return (name == null) ? command : "\"" + name + "\" (" + command + ")";
         }
 
         private PipeOutputTarget normalized() {
             String normalizedCommand = (command == null) ? "" : command.trim();
-            if (!rawMode) {
-                return wav(normalizedCommand);
+            if (rawMode && rawFormat == null) {
+                throw new IllegalArgumentException("pipe raw mode requires a format");
             }
-            return raw(normalizedCommand, rawFormat, padMode, padDelayMillis);
+            return new PipeOutputTarget(normalizedCommand, name, enabled, rawMode, rawFormat, padMode, padDelayMillis);
         }
     }
 
@@ -3129,6 +3269,8 @@ public class StreamRecorder {
         private boolean rawConversionWarned;
         private long nextRestartAttemptAtMillis;
         private final ArrayDeque<byte[]> rawPadBuffer;
+        // Enabled state as applied by the processing loop; lags target.enabled until the next sync.
+        private boolean active;
 
         private PipeOutputSession(PipeOutputTarget target) {
             this.target = target;
@@ -3138,6 +3280,7 @@ public class StreamRecorder {
             this.rawConversionWarned = false;
             this.nextRestartAttemptAtMillis = 0L;
             this.rawPadBuffer = new ArrayDeque<>();
+            this.active = false;
         }
     }
 
