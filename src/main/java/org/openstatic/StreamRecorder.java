@@ -983,6 +983,11 @@ public class StreamRecorder {
         long inputDejitterBufferedBytes = 0L;
         long lastBacklogTrimLogMillis = 0L;
         boolean inputDejitterPrimed = (inputDejitterTargetBytes <= 0L);
+        boolean inputPacingEnabled = (inputDejitterTargetBytes > 0L);
+        double nanosPerFrame = 1_000_000_000.0 / frameRate;
+        long pollTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(STDOUT_READ_POLL_MILLIS);
+        // Wall-clock time at which the next output frame is due; paces de-jitter releases and stall padding.
+        long playoutClockNanos = System.nanoTime();
         boolean inputEndOfStream = false;
         Exception inputReadError = null;
 
@@ -1060,12 +1065,22 @@ public class StreamRecorder {
                 }
                 syncPipeOutputSessions(pipeSessions, frameRate, frameSize);
 
+                // Never sleep while buffered audio is already due; otherwise wait for input or the next due time.
+                long pollWaitNanos = pollTimeoutNanos;
+                if (inputEndOfStream) {
+                    pollWaitNanos = 0L;
+                } else if (inputDejitterPrimed && !inputDejitterBuffer.isEmpty()) {
+                    pollWaitNanos = inputPacingEnabled
+                            ? Math.max(0L, Math.min(pollTimeoutNanos, playoutClockNanos - System.nanoTime()))
+                            : 0L;
+                }
+
                 StreamReadResult readResult;
                 try {
-                    if (inputEndOfStream) {
+                    if (pollWaitNanos <= 0L) {
                         readResult = readQueue.poll();
                     } else {
-                        readResult = readQueue.poll(STDOUT_READ_POLL_MILLIS, TimeUnit.MILLISECONDS);
+                        readResult = readQueue.poll(pollWaitNanos, TimeUnit.NANOSECONDS);
                     }
                 } catch (InterruptedException interruptedException) {
                     Thread.currentThread().interrupt();
@@ -1150,19 +1165,32 @@ public class StreamRecorder {
                         }
                     }
 
+                long loopNowNanos = System.nanoTime();
                 if (!inputDejitterPrimed && (inputDejitterBufferedBytes >= inputDejitterTargetBytes
                         || (inputEndOfStream && inputDejitterBufferedBytes > 0))) {
                     inputDejitterPrimed = true;
+                    playoutClockNanos = Math.max(playoutClockNanos, loopNowNanos);
                 }
 
                 boolean noAudioData = true;
                 byte[] currentBuffer = null;
                 int n = 0;
                 if (inputDejitterPrimed && !inputDejitterBuffer.isEmpty()) {
-                    currentBuffer = inputDejitterBuffer.removeFirst();
-                    n = currentBuffer.length;
-                    inputDejitterBufferedBytes -= n;
-                    noAudioData = false;
+                    // Paced input releases audio at real-time rate so the buffer absorbs input stalls and bursts.
+                    if (!inputPacingEnabled || inputEndOfStream || playoutClockNanos <= loopNowNanos) {
+                        currentBuffer = inputDejitterBuffer.removeFirst();
+                        n = currentBuffer.length;
+                        inputDejitterBufferedBytes -= n;
+                        noAudioData = false;
+                        if (!inputPacingEnabled) {
+                            playoutClockNanos = Math.max(playoutClockNanos, loopNowNanos);
+                        }
+                        playoutClockNanos += Math.round((n / (double) frameSize) * nanosPerFrame);
+                    }
+                } else if (inputPacingEnabled && inputDejitterPrimed && !inputEndOfStream
+                        && playoutClockNanos <= loopNowNanos) {
+                    // Cushion ran dry: refill to the target depth so the next input stall is absorbed too.
+                    inputDejitterPrimed = false;
                 }
 
                 if (noAudioData) {
@@ -1171,8 +1199,14 @@ public class StreamRecorder {
                     }
                         boolean useStallPadding = (this.stdoutEnabled && this.stdoutRawMode && this.stdoutPadMode)
                             || hasAnyPipeRawPadEnabled(pipeSessions);
-                    if (useStallPadding) {
-                        int padBytes = padFramesPerTick * frameSize;
+                    // Pad only the time not already covered by released audio, so silence keeps real-time pace.
+                    long stallPadFrames = (playoutClockNanos < loopNowNanos)
+                            ? (long) ((loopNowNanos - playoutClockNanos) / nanosPerFrame)
+                            : 0L;
+                    if (useStallPadding && stallPadFrames > 0L) {
+                        int padFrames = (int) Math.min(stallPadFrames, (long) (Integer.MAX_VALUE / frameSize));
+                        playoutClockNanos += Math.round(padFrames * nanosPerFrame);
+                        int padBytes = padFrames * frameSize;
                         byte[] padSilence = new byte[padBytes];
                         if (this.stdoutEnabled && this.stdoutRawMode && this.stdoutPadMode) {
                             stdoutPadBuffer.addLast(padSilence);
@@ -1182,13 +1216,13 @@ public class StreamRecorder {
 
                         if (activelyRecording) {
                             chunk.write(padSilence, 0, padBytes);
-                            recordedFrames += padFramesPerTick;
+                            recordedFrames += padFrames;
                             if (deviceOutputSession != null) {
                                 writeDeviceOutput(deviceOutputSession, padSilence, padBytes, processingFormat);
                             }
                         }
 
-                        silentFrames += padFramesPerTick;
+                        silentFrames += padFrames;
                         if (silentFrames >= framesForSilence && chunk.size() > 0) {
                             if (canWriteRecordings()) {
                                 log("SILENCE", ANSI_YELLOW,
