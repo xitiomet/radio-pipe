@@ -555,7 +555,11 @@
 
     toneGate('gate-dcs', s.dcsGateEnabled, s.dcsGate, s.dcs, s.dcsPolarity);
     toneGate('gate-ctcss', s.ctcssGateEnabled, s.ctcssGate, s.ctcss ? s.ctcss + ' Hz' : null);
-    setGate('gate-rms', s.rmsGate, s.rmsGate || '\u2014', s.rmsGate === 'open' ? 'audio present' : 'silence');
+    if (s.rmsGateEnabled === false) {
+      setGate('gate-rms', 'off', 'Off', 'audio passes ungated');
+    } else {
+      setGate('gate-rms', s.rmsGate, s.rmsGate || '\u2014', s.rmsGate === 'open' ? 'audio present' : 'silence');
+    }
 
     document.getElementById('rmsDbValue').textContent = fmtDb(s.rmsDb);
     document.getElementById('outputDbValue').textContent = fmtDb(s.outputDb);
@@ -569,6 +573,7 @@
   // ---- Processing controls ------------------------------------------------
   var CONTROL_HOLD_MS = 1500;      // ignore status echoes this long after local edits
   var SLIDER_SEND_INTERVAL_MS = 120;
+  var RMS_GATE_DISABLED_DB = -200; // thresholds at this floor disable the RMS gate
   var controlEls = Array.prototype.slice.call(document.querySelectorAll('#controls [data-command]'));
   var controlError = document.getElementById('controlError');
 
@@ -586,9 +591,10 @@
   function renderSliderLabels() {
     var gain = sliderDisplayValue('gainSlider');
     var threshold = sliderDisplayValue('thresholdSlider');
+    var rmsGateOff = threshold <= RMS_GATE_DISABLED_DB;
     document.getElementById('gainValue').textContent = fmtSignedDb(gain);
-    document.getElementById('thresholdValue').textContent = threshold.toFixed(1) + ' dB';
-    meters.rms.threshold = threshold;
+    document.getElementById('thresholdValue').textContent = rmsGateOff ? 'off' : threshold.toFixed(1) + ' dB';
+    meters.rms.threshold = rmsGateOff ? null : threshold;
   }
 
   function sendCommand(command, value) {

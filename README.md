@@ -258,6 +258,7 @@ Each chunk is checked in this order:
   * The chunk RMS level is measured in dB.
   * If it is below the configured silence threshold, the chunk is blocked.
   * This stage runs after DCS/CTCSS and reports `silence` when those gates are already passing.
+  * A threshold of `-200` dB disables this stage. That is the default when only raw/device outputs are used without recording and `-t` is not given.
 
 The gate only passes audio when all active checks are true:
 
@@ -425,7 +426,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * --stdout-unsigned – raw stdout encoding is unsigned PCM (default signed PCM)
 * -o,--out [DIR] – base directory for recordings (default `$RADIOPIPE_RECORDINGS` or `./recordings`; if `--stdout` is used without `-o`, file recording is disabled)
 * --rec-off – disable file recording, even if `-o` is given or `$RADIOPIPE_RECORDINGS` is set (cannot be combined with `--on-write`)
-* -t,--threshold <DB> – silence threshold in dB (default -50)
+* -t,--threshold <DB> – silence threshold in dB (default -50; `-200` disables the RMS gate). When nothing needs clip boundaries (no file recording, no WAV `--stdout`, no WAV `--pipe-output`), the RMS gate is disabled by default and audio passes through ungated unless `-t` is given
 * -s,--silence <SECONDS> – how long the signal must stay below threshold to
   end a clip (default 2)
 * -r,--sample-rate <HZ> – default sample rate in Hz for recording and raw I/O formats (default 8000)

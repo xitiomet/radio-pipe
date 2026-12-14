@@ -53,6 +53,7 @@ public class StreamRecorder {
     private static final long DEFAULT_INPUT_DEJITTER_MILLIS = 250L;
     private static final long INPUT_STALL_STATUS_GRACE_MILLIS = 500L;
     private static final long MAX_STALL_PAD_CATCH_UP_MILLIS = 1000L;
+    private static final double DIGITAL_SILENCE_DB = -90.0;
     private static final double INPUT_BACKLOG_TRIM_TRIGGER_MULTIPLIER = 4.0;
     private static final double INPUT_BACKLOG_TRIM_TARGET_MULTIPLIER = 1.5;
     private static final double INPUT_BACKLOG_HARDCAP_MULTIPLIER = 8.0;
@@ -546,6 +547,19 @@ public class StreamRecorder {
         return this.baseDir != null;
     }
 
+    /** True when recordings, WAV stdout, or a WAV pipe output (even one disabled at startup) needs finished clips. */
+    boolean hasClipConsumers() {
+        if (canWriteRecordings() || (this.stdoutEnabled && !this.stdoutRawMode)) {
+            return true;
+        }
+        for (PipeOutputTarget target : this.pipeOutputTargets) {
+            if (!target.rawMode) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void run() throws Exception {
         logHookConfiguration();
         if (!isBlank(this.inputDeviceSelector)) {
@@ -890,9 +904,12 @@ public class StreamRecorder {
                         "Requested output format is not supported by this JVM; using decoded stream format.");
             }
             AudioFormat activeOutputFormat = outputConversionSupported ? outputFormat : decodedFormat;
+            String gateDescription = this.rmsGate.isEnabled()
+                    ? String.format("silence threshold %.1f dB for %.1f s", this.rmsGate.getThresholdDb(), silenceDurationSeconds)
+                    : "RMS gate disabled";
             log("READY", ANSI_GREEN,
                     String.format(
-                        "Monitoring audio at %.0f Hz, %d channel(s), %d-bit; clip output %.0f Hz, %d channel(s), %d-bit %s-endian; silence threshold %.1f dB for %.1f s",
+                        "Monitoring audio at %.0f Hz, %d channel(s), %d-bit; clip output %.0f Hz, %d channel(s), %d-bit %s-endian; %s",
                             decodedFormat.getSampleRate(),
                             decodedFormat.getChannels(),
                             decodedFormat.getSampleSizeInBits(),
@@ -900,8 +917,7 @@ public class StreamRecorder {
                             activeOutputFormat.getChannels(),
                             activeOutputFormat.getSampleSizeInBits(),
                         activeOutputFormat.isBigEndian() ? "big" : "little",
-                            this.rmsGate.getThresholdDb(),
-                            silenceDurationSeconds));
+                            gateDescription));
             logDcsConfiguration();
             logCtcssConfiguration();
             logStdoutConfiguration(activeOutputFormat);
@@ -968,6 +984,8 @@ public class StreamRecorder {
         int ioChunkBytes = Math.max(frameSize, padFramesPerTick * frameSize);
         byte[] readBuffer = new byte[ioChunkBytes];
         ByteArrayOutputStream chunk = new ByteArrayOutputStream();
+        // Clip audio is only kept when something consumes finished clips; activelyRecording tracks the open clip.
+        boolean bufferClipAudio = hasClipConsumers();
         long recordedFrames = 0;
         long soundFrames = 0;
         long silentFrames = 0;
@@ -1220,7 +1238,9 @@ public class StreamRecorder {
                         writePipePadSilence(pipeSessions, padSilence, padBytes, processingFormat);
 
                         if (activelyRecording) {
-                            chunk.write(padSilence, 0, padBytes);
+                            if (bufferClipAudio) {
+                                chunk.write(padSilence, 0, padBytes);
+                            }
                             recordedFrames += padFrames;
                             if (deviceOutputSession != null) {
                                 writeDeviceOutput(deviceOutputSession, padSilence, padBytes, processingFormat);
@@ -1228,7 +1248,7 @@ public class StreamRecorder {
                         }
 
                         silentFrames += padFrames;
-                        if (silentFrames >= framesForSilence && chunk.size() > 0) {
+                        if (silentFrames >= framesForSilence && activelyRecording) {
                             if (canWriteRecordings()) {
                                 log("SILENCE", ANSI_YELLOW,
                                     String.format("Silence reached after %.1f s, closing clip.",
@@ -1524,7 +1544,7 @@ public class StreamRecorder {
                 }
 
                 if (gateAllowsAudio) {
-                    if (chunk.size() == 0) {
+                    if (!activelyRecording) {
                         chunkStartTime = System.currentTimeMillis();
                         if (canWriteRecordings()) {
                             log("RECORD", ANSI_GREEN,
@@ -1532,18 +1552,22 @@ public class StreamRecorder {
                         }
                         publishEvent("audioDetected");
                     }
-                    chunk.write(frameForOutput, 0, n);
+                    if (bufferClipAudio) {
+                        chunk.write(frameForOutput, 0, n);
+                    }
                     recordedFrames += n / frameSize;
                     soundFrames += n / frameSize;
                     silentFrames = 0;
                     activelyRecording = true;
                 } else {
                     if (activelyRecording) {
-                        chunk.write(frameForOutput, 0, n);
+                        if (bufferClipAudio) {
+                            chunk.write(frameForOutput, 0, n);
+                        }
                         recordedFrames += n / frameSize;
                     }
                     silentFrames += n / frameSize;
-                    if (silentFrames >= framesForSilence && chunk.size() > 0) {
+                    if (silentFrames >= framesForSilence && activelyRecording) {
                         if (canWriteRecordings()) {
                         log("SILENCE", ANSI_YELLOW,
                             String.format("Silence reached after %.1f s, closing clip.",
@@ -1577,7 +1601,7 @@ public class StreamRecorder {
                     }
                 }
             }
-            if (chunk.size() > 0) 
+            if (activelyRecording) 
             {
                 byte[] clipAudio = chunk.toByteArray();
                 double soundSeconds = soundFrames / frameRate;
@@ -2906,6 +2930,7 @@ public class StreamRecorder {
         double gateSecondsValue = Double.parseDouble(formatDurationSeconds(gateSinceNanos, nowNanos));
         double audioDetectedSecondsValue = Double.parseDouble(formatDurationSeconds(audioDetectedSinceNanos, nowNanos));
         List<String> audioReasonValue = new ArrayList<>(3);
+        boolean rmsGateEnabled = this.rmsGate.isEnabled();
         if (gateOpen) {
             if (dcsGateEnabled && dcsGateOpen) {
                 audioReasonValue.add("dcs");
@@ -2934,6 +2959,7 @@ public class StreamRecorder {
                 "ctcssGateTone", (ctcssGateEnabled && configuredCtcssTone != null) ? formatCtcssTone(configuredCtcssTone) : null,
                 "ctcss", currentCtcssLabel,
                 "ctcssGate", ctcssGateOpen ? "open" : "closed",
+                "rmsGateEnabled", rmsGateEnabled,
                 "rmsGate", rmsGateOpen ? "open" : "closed",
                 "rmsDb", Math.round(rmsDb * 10.0) / 10.0,
                 "outputDb", Math.round(outputDb * 10.0) / 10.0,
@@ -3049,7 +3075,12 @@ public class StreamRecorder {
         if (chunkBytes == null || chunkBytes.length == 0) {
             return true;
         }
-        return !this.rmsGate.evaluate(chunkBytes, chunkBytes.length, processingFormat).isOpen();
+        RmsGate.Result result = this.rmsGate.evaluate(chunkBytes, chunkBytes.length, processingFormat);
+        if (this.rmsGate.isEnabled()) {
+            return !result.isOpen();
+        }
+        // With the gate disabled, backlog catch-up may still drop digital silence (below 1 LSB of 16-bit audio).
+        return result.getRmsDb() < DIGITAL_SILENCE_DB;
     }
 
     private static long bytesToMillis(long bytes, float frameRate, int frameSize) {

@@ -126,7 +126,7 @@ public class RadioPipeMain
         options.addOption(Option.builder().longOpt("rec-off")
             .desc("Disable file recording, overriding -o/--out and $RADIOPIPE_RECORDINGS").build());
         options.addOption(Option.builder("t").longOpt("threshold").hasArg().argName("DB")
-                .desc("Silence threshold in dB (default -50)").build());
+                .desc("Silence threshold in dB (default -50; -200 disables the RMS gate, the default when there is no recording or WAV clip output)").build());
         options.addOption(Option.builder("s").longOpt("silence").hasArg().argName("SECONDS")
                 .desc("Duration of silence before closing a clip (default 2s)").build());
         options.addOption(Option.builder("r").longOpt("sample-rate").hasArg().argName("HZ")
@@ -627,6 +627,11 @@ public class RadioPipeMain
             recorder.setDeviceInput(useInputDev ? inputDeviceSelector : null, inputDevFormat);
             recorder.setPipeOutputs(pipeOutputTargets);
             recorder.setPipeInput(usePipeInput ? pipeInputCommand : null, pipeInputRaw, pipeInputRawFormat);
+            if (!cmd.hasOption("t") && !recorder.hasClipConsumers()) {
+                // Nothing needs clip boundaries, so pass audio straight through unless a threshold was asked for.
+                recorder.setSilenceThresholdDb(RmsGate.DISABLED_THRESHOLD_DB);
+                System.err.println("startup: RMS silence gate disabled (no recording or WAV clip outputs; set -t/--threshold to enable)");
+            }
             recorder.setApiWebSocketServer(apiWebSocketServer);
             if (apiWebSocketServer != null) {
                 final StreamRecorder commandRecorder = recorder;

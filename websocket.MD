@@ -136,7 +136,7 @@ Examples:
 ### Status (every 250ms)
 
 ```json
-{"event":"status","streamName":"dev0","source":"stdin:44100,s16le,2","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400123,"dcsGateEnabled":false,"dcsGateCode":null,"dcs":"073","dcsPolarity":"normal","dcsGate":"open","ctcssGateEnabled":true,"ctcssGateTone":"100.0","ctcss":"100.0","ctcssGate":"open","rmsGate":"closed","rmsDb":-15.3,"outputDb":-100.0,"gate":"closed","gateReason":"silence","gateSeconds":1.002,"audioDetected":false,"audioDetectedSeconds":1.002,"audioReason":[],"inputBytesPerSecond":176400,"inputBufferSizeBytes":44100,"silenceThresholdDb":-50.0,"gainDb":0.0,"autoGain":false,"autoGainDb":0.0,"voiceFilter":false,"deemphasis":true,"deemphasisTau":75.0,"pipeOutputs":[{"index":0,"name":"Shack speaker","command":"aplay -D pulse","mode":"wav","enabled":true,"running":true},{"index":1,"name":null,"command":"ffplay -autoexit -nodisp -i -","mode":"wav","enabled":false,"running":false}]}
+{"event":"status","streamName":"dev0","source":"stdin:44100,s16le,2","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400123,"dcsGateEnabled":false,"dcsGateCode":null,"dcs":"073","dcsPolarity":"normal","dcsGate":"open","ctcssGateEnabled":true,"ctcssGateTone":"100.0","ctcss":"100.0","ctcssGate":"open","rmsGateEnabled":true,"rmsGate":"closed","rmsDb":-15.3,"outputDb":-100.0,"gate":"closed","gateReason":"silence","gateSeconds":1.002,"audioDetected":false,"audioDetectedSeconds":1.002,"audioReason":[],"inputBytesPerSecond":176400,"inputBufferSizeBytes":44100,"silenceThresholdDb":-50.0,"gainDb":0.0,"autoGain":false,"autoGainDb":0.0,"voiceFilter":false,"deemphasis":true,"deemphasisTau":75.0,"pipeOutputs":[{"index":0,"name":"Shack speaker","command":"aplay -D pulse","mode":"wav","enabled":true,"running":true},{"index":1,"name":null,"command":"ffplay -autoexit -nodisp -i -","mode":"wav","enabled":false,"running":false}]}
 ```
 
 Sent every 250 milliseconds while the recorder is running.
@@ -158,6 +158,7 @@ Fields:
 - `ctcssGateTone`: configured CTCSS gate tone (e.g. `"100.0"`), or `null` when the CTCSS gate is disabled
 - `ctcss`: currently detected CTCSS tone, or `null` if none is currently detected. This can be populated even when the CTCSS gate is disabled.
 - `ctcssGate`: `open` or `closed`
+- `rmsGateEnabled`: `false` when the RMS gate is disabled (threshold `-200`, the default when nothing needs clip boundaries and `--threshold` is not given); `rmsGate` is then always `open` while audio flows
 - `rmsGate`: RMS/silence gate (`open` when audio is loud enough, `closed` when silent)
 - `rmsDb`: current RMS level in decibels (dB)
 - `outputDb`: RMS level after all gates and post-gate gain (`--gain` / `--auto-gain`) on passing audio; otherwise `-100.0`
@@ -168,7 +169,7 @@ Fields:
 - `audioDetectedSeconds`: seconds since `audioDetected` last changed
 - `audioReason`: array of open-audio reasons. When the overall gate is open this contains `"dcs"`, `"ctcss"`, and `"rms"`; when the overall gate is closed this is an empty array
 - `inputBytesPerSecond`: measured throughput of the raw input source in bytes per second, sampled before any de-jitter buffering, gating, gain, or silence padding
-- `silenceThresholdDb`: current RMS silence threshold in dB (`--threshold`, or `setSilenceThreshold`)
+- `silenceThresholdDb`: current RMS silence threshold in dB (`--threshold`, or `setSilenceThreshold`); `-200.0` means the RMS gate is disabled
 - `gainDb`: current fixed post-gate gain in dB (`--gain`, or `setGain`)
 - `autoGain`: `true` when auto-gain is enabled
 - `autoGainDb`: boost currently applied by auto-gain in dB (`0.0` when auto-gain is disabled)
@@ -205,13 +206,13 @@ Live detection continues to populate status packets even when DCS or CTCSS gatin
 Ungated DCS decode:
 
 ```json
-{"event":"status","streamName":"dev0","source":"stdin:44100,s16le,2","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400456,"dcsGateEnabled":false,"dcs":"073","dcsPolarity":"inverted","dcsGate":"open","ctcssGateEnabled":false,"ctcss":null,"ctcssGate":"open","rmsGate":"open","rmsDb":-14.8,"outputDb":-14.8,"gate":"open","gateReason":"none","gateSeconds":0.250,"audioDetected":true,"audioDetectedSeconds":0.250,"audioReason":["dcs","ctcss","rms"]}
+{"event":"status","streamName":"dev0","source":"stdin:44100,s16le,2","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400456,"dcsGateEnabled":false,"dcs":"073","dcsPolarity":"inverted","dcsGate":"open","ctcssGateEnabled":false,"ctcss":null,"ctcssGate":"open","rmsGateEnabled":true,"rmsGate":"open","rmsDb":-14.8,"outputDb":-14.8,"gate":"open","gateReason":"none","gateSeconds":0.250,"audioDetected":true,"audioDetectedSeconds":0.250,"audioReason":["dcs","ctcss","rms"]}
 ```
 
 Ungated CTCSS decode:
 
 ```json
-{"event":"status","streamName":"dev0","source":"http://icecast.example.com:8000/stream.mp3","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400789,"dcsGateEnabled":false,"dcs":null,"dcsPolarity":null,"dcsGate":"open","ctcssGateEnabled":false,"ctcss":"100.0","ctcssGate":"open","rmsGate":"open","rmsDb":-17.1,"outputDb":-17.1,"gate":"open","gateReason":"none","gateSeconds":0.500,"audioDetected":true,"audioDetectedSeconds":0.500,"audioReason":["dcs","ctcss","rms"]}
+{"event":"status","streamName":"dev0","source":"http://icecast.example.com:8000/stream.mp3","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400789,"dcsGateEnabled":false,"dcs":null,"dcsPolarity":null,"dcsGate":"open","ctcssGateEnabled":false,"ctcss":"100.0","ctcssGate":"open","rmsGateEnabled":true,"rmsGate":"open","rmsDb":-17.1,"outputDb":-17.1,"gate":"open","gateReason":"none","gateSeconds":0.500,"audioDetected":true,"audioDetectedSeconds":0.500,"audioReason":["dcs","ctcss","rms"]}
 ```
 
 ## Commands
@@ -244,7 +245,7 @@ Messages that are not valid JSON, or that omit `command`, are silently ignored.
 - `setVoiceFilter`: enable/disable post-gate voice band-pass filter (`value` boolean)
 - `setDeemphasis`: enable/disable FM de-emphasis filter (`value` boolean, optional `tau` in µs)
 - `setGain`: set fixed post-gate gain in dB (`value` number, range -60..+60)
-- `setSilenceThreshold`: set the RMS silence threshold in dB (`value` number, range -200..0)
+- `setSilenceThreshold`: set the RMS silence threshold in dB (`value` number, range -200..0; -200 disables the RMS gate)
 - `setDCSGate`: enable/disable the DCS gate (`enabled` boolean, `code` standard octal DCS code)
 - `setCTCSSGate`: enable/disable the CTCSS gate (`enabled` boolean, `code` standard CTCSS tone in Hz)
 - `setPipeOutput`: enable/disable a `--pipe-output` command (`index` integer, `enabled` boolean)
@@ -326,7 +327,7 @@ Response:
 
 ### setSilenceThreshold
 
-Set the RMS silence threshold in dB (the runtime equivalent of `--threshold`). Audio whose RMS level is at or above this value opens the RMS gate. `value` must be a finite number between -200 and 0 (the RMS floor for digital silence is -200 dB).
+Set the RMS silence threshold in dB (the runtime equivalent of `--threshold`). Audio whose RMS level is at or above this value opens the RMS gate. `value` must be a finite number between -200 and 0 (the RMS floor for digital silence is -200 dB). `-200` disables the RMS gate (`rmsGateEnabled` becomes `false`), and any higher value re-enables it.
 
 Request:
 

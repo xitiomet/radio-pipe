@@ -3,6 +3,9 @@ package org.openstatic;
 import javax.sound.sampled.AudioFormat;
 
 public class RmsGate {
+    /** Thresholds at or below this floor (the quietest level {@link #evaluate} can report) disable the gate. */
+    public static final double DISABLED_THRESHOLD_DB = -200.0;
+
     private volatile double thresholdDb;
 
     public RmsGate(double thresholdDb) {
@@ -17,9 +20,14 @@ public class RmsGate {
         this.thresholdDb = thresholdDb;
     }
 
+    public boolean isEnabled() {
+        return this.thresholdDb > DISABLED_THRESHOLD_DB;
+    }
+
     public Result evaluate(byte[] data, int len, AudioFormat format) {
         double rmsDb = calculateRmsDb(data, len, format);
-        boolean open = rmsDb >= this.thresholdDb;
+        double threshold = this.thresholdDb;
+        boolean open = threshold <= DISABLED_THRESHOLD_DB || rmsDb >= threshold;
         return new Result(rmsDb, open);
     }
 
