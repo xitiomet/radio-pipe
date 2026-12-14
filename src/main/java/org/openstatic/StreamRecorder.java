@@ -52,6 +52,7 @@ public class StreamRecorder {
     private static final long DEFAULT_STDOUT_PAD_DELAY_MILLIS = 500L;
     private static final long DEFAULT_INPUT_DEJITTER_MILLIS = 250L;
     private static final long INPUT_STALL_STATUS_GRACE_MILLIS = 500L;
+    private static final long MAX_STALL_PAD_CATCH_UP_MILLIS = 1000L;
     private static final double INPUT_BACKLOG_TRIM_TRIGGER_MULTIPLIER = 4.0;
     private static final double INPUT_BACKLOG_TRIM_TARGET_MULTIPLIER = 1.5;
     private static final double INPUT_BACKLOG_HARDCAP_MULTIPLIER = 8.0;
@@ -986,6 +987,7 @@ public class StreamRecorder {
         boolean inputPacingEnabled = (inputDejitterTargetBytes > 0L);
         double nanosPerFrame = 1_000_000_000.0 / frameRate;
         long pollTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(STDOUT_READ_POLL_MILLIS);
+        long maxStallPadNanos = TimeUnit.MILLISECONDS.toNanos(MAX_STALL_PAD_CATCH_UP_MILLIS);
         // Wall-clock time at which the next output frame is due; paces de-jitter releases and stall padding.
         long playoutClockNanos = System.nanoTime();
         boolean inputEndOfStream = false;
@@ -1200,11 +1202,14 @@ public class StreamRecorder {
                         boolean useStallPadding = (this.stdoutEnabled && this.stdoutRawMode && this.stdoutPadMode)
                             || hasAnyPipeRawPadEnabled(pipeSessions);
                     // Pad only the time not already covered by released audio, so silence keeps real-time pace.
-                    long stallPadFrames = (playoutClockNanos < loopNowNanos)
-                            ? (long) ((loopNowNanos - playoutClockNanos) / nanosPerFrame)
-                            : 0L;
-                    if (useStallPadding && stallPadFrames > 0L) {
-                        int padFrames = (int) Math.min(stallPadFrames, (long) (Integer.MAX_VALUE / frameSize));
+                    long stallPadFrames = 0L;
+                    if (useStallPadding && playoutClockNanos < loopNowNanos) {
+                        // After a long block (e.g. a stalled consumer), drop the debt rather than flood outputs with silence.
+                        playoutClockNanos = Math.max(playoutClockNanos, loopNowNanos - maxStallPadNanos);
+                        stallPadFrames = (long) ((loopNowNanos - playoutClockNanos) / nanosPerFrame);
+                    }
+                    if (stallPadFrames > 0L) {
+                        int padFrames = (int) stallPadFrames;
                         playoutClockNanos += Math.round(padFrames * nanosPerFrame);
                         int padBytes = padFrames * frameSize;
                         byte[] padSilence = new byte[padBytes];

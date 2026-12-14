@@ -223,7 +223,7 @@ RadioPipe uses one internal processing path regardless of whether audio comes fr
   * `--pipe-input --pipe-input-raw`: raw PCM from a launched command's stdout using `--pipe-input-rate`, `--pipe-input-channels`, `--pipe-input-bits`, and optional `--pipe-input-endian`
   * `--input-dev`: audio from a hardware input device using `--input-dev-sample-rate`, `--input-dev-channels`, `--input-dev-bits`, and optional `--input-dev-endian`
 2. The input is decoded into signed 16-bit PCM for analysis.
-3. An input de-jitter buffer smooths short read stalls before the gate logic runs.
+3. An input de-jitter buffer smooths short read stalls before the gate logic runs. Once filled to its target depth it releases audio at the real-time sample rate, and if a stall drains it completely it refills to the target depth before resuming.
 4. Audio is processed in small chunks and evaluated by the gate stages described below.
 5. If the gate is open, audio is counted as active sound and starts or continues a clip.
 6. If a clip is already open and the gate closes, RadioPipe keeps appending the non-passing tail until the configured silence timeout expires, then closes the clip.
@@ -459,7 +459,7 @@ Raw format flags (--stdin-rate, --stdin-channels, --stdin-bits, --stdin-endian, 
 
 `--endian` sets the shared default byte order used by recording, raw stdin, raw pipe input, raw stdout, and raw pipe output unless a mode-specific override is provided.
 
-`--input-dejitter` adds an input-side jitter buffer so short producer timing gaps (for example, some RTL-SDR pipe bursts) do not immediately create choppy downstream output.
+`--input-dejitter` adds an input-side jitter buffer so short producer timing gaps (for example, some RTL-SDR pipe bursts) do not immediately create choppy downstream output. Buffered audio is released on a real-time playout clock (overdue audio is caught up immediately), so stalls shorter than the buffer depth are absorbed without starving raw pipe, stdout, or device outputs. Use `0` to pass input straight through with no added latency.
 
 Raw stdout format flags (--stdout-rate, --stdout-channels, --stdout-bits, --stdout-endian, --stdout-unsigned) require --stdout-raw.
 
