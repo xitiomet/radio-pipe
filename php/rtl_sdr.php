@@ -9303,13 +9303,12 @@ function isStreamOutputEnabled(config)
 function sanitizeTemplateConfig(config)
 {
 	var clean = applyClientOutputSelection(Object.assign({}, config || {}));
+	var templateMountLinkMode = resolveMountLinkModeForConfig(clean, clean.deviceIndex);
 	delete clean.biasT;
 	delete clean.device;
 	delete clean.deviceIndex;
 	delete clean.deviceSerial;
 	delete clean.outputDir;
-	delete clean.streamMountFollowDevice;
-	delete clean.streamMountLinkMode;
 	delete clean.pipeOutputPresetId;
 	delete clean.pipeOutputPresetsInline;
 	clean.dcs = normalizeClientDcsCode(clean.dcs);
@@ -9336,12 +9335,14 @@ function sanitizeTemplateConfig(config)
 	clean.pipeOutputPresetsInline = tplInlinePresets;
 	clean.streamFormat = String(clean.streamFormat || 'mp3').toLowerCase() === 'ogg' ? 'ogg' : 'mp3';
 	clean.streamName = String(clean.streamName || '');
-	var templateFollowName = parseClientBooleanFlag(
-		clean.streamMountFollowName,
-		inferMountFollowsStreamName(clean.streamMount, clean.streamName, clean.streamFormat)
-	);
+	if (templateMountLinkMode === '') {
+		templateMountLinkMode = inferMountFollowsStreamName(clean.streamMount, clean.streamName, clean.streamFormat) ? 'name' : 'manual';
+	}
+	clean.streamMountLinkMode = templateMountLinkMode;
+	clean.streamMountFollowDevice = templateMountLinkMode === 'device';
+	var templateFollowName = templateMountLinkMode === 'name';
 	clean.streamMountFollowName = templateFollowName;
-	clean.streamMount = normalizeMountByFormat(clean.streamMount, clean.streamName, clean.streamFormat, templateFollowName, false, '');
+	clean.streamMount = normalizeMountByFormat(clean.streamMount, clean.streamName, clean.streamFormat, templateFollowName, clean.streamMountFollowDevice, '');
 	return clean;
 }
 
@@ -9357,9 +9358,11 @@ function applyTemplateToDevice(deviceId, templateName, currentConfigOverride)
 	current.device = String(deviceId);
 	current.deviceIndex = normalizeClientDeviceIndex(String(current.deviceIndex || getDeviceIndexForId(deviceId) || ''));
 	var currentLinkMode = resolveMountLinkModeForConfig(current, current.deviceIndex || getDeviceIndexForId(deviceId));
-	var currentFollowDevice = currentLinkMode === 'device';
+	var tplSource = settingsTemplates[name] || {};
+	var templateLinkMode = normalizeMountLinkMode(tplSource.streamMountLinkMode);
+	var effectiveLinkMode = templateLinkMode !== '' ? templateLinkMode : currentLinkMode;
 	var currentBiasT = isBiasTEnabledValue(current.biasT) ? '1' : '0';
-	var merged = Object.assign({}, current, settingsTemplates[name]);
+	var merged = Object.assign({}, current, tplSource);
 	merged.biasT = currentBiasT;
 	// Merge inline preset definitions from the template into the global pipe outputs store
 	var tplPresets = merged.pipeOutputPresetsInline;
@@ -9405,20 +9408,13 @@ function applyTemplateToDevice(deviceId, templateName, currentConfigOverride)
 		inferMountFollowsStreamName(merged.streamMount, merged.streamName, merged.streamFormat)
 	);
 	merged.streamMountFollowName = templateFollowName;
-	merged.streamMountFollowDevice = currentFollowDevice;
-	if (currentFollowDevice) {
-		merged.streamMountLinkMode = 'device';
-	} else {
-		var mergedLinkMode = normalizeMountLinkMode(merged.streamMountLinkMode);
-		if (mergedLinkMode === 'device') {
-			mergedLinkMode = templateFollowName ? 'name' : 'manual';
-		}
-		if (mergedLinkMode === '') {
-			mergedLinkMode = templateFollowName ? 'name' : 'manual';
-		}
-		merged.streamMountLinkMode = mergedLinkMode;
-		merged.streamMountFollowName = mergedLinkMode === 'name';
+	var appliedLinkMode = effectiveLinkMode;
+	if (appliedLinkMode === '') {
+		appliedLinkMode = templateFollowName ? 'name' : 'manual';
 	}
+	merged.streamMountLinkMode = appliedLinkMode;
+	merged.streamMountFollowDevice = appliedLinkMode === 'device';
+	merged.streamMountFollowName = appliedLinkMode === 'name';
 	merged.streamMount = normalizeMountByFormat(
 		merged.streamMount,
 		merged.streamName,
