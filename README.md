@@ -207,7 +207,7 @@ $ ./radio-pipe \
       --api-websocket 0.0.0.0:9000
 ```
 
-See `websocket.MD` for event details and examples. Open `http://<host>:9000/` in a browser for a live dashboard showing the stream name, gate states, and VU meters, with a **Listen** button to hear the gated output or raw input live. Click **Minimal** or add `?playeronly=true` to the URL to hide the gates, processing controls and pipe outputs, keeping the header, **Listen** controls and VU meters. This only changes what the page displays; it does not restrict access to the WebSocket commands.
+See `websocket.MD` for event details and examples. Open `http://<host>:9000/` in a browser for a live dashboard showing the stream name, gate states, and VU meters, with a **Listen** button to hear the gated output or raw input live. Click **Minimal** or add `?playeronly=true` to the URL to hide the gates, processing controls and pipe outputs, keeping the header, **Listen** controls and VU meters. This only changes what the page displays; it does not restrict access to the WebSocket commands. Add `zoomLevel=<number>` to scale the page (`1` is normal size, `1.5` is 150%); it can be combined with the other parameters, e.g. `?playeronly=true&zoomLevel=1.5`.
 
 ## Audio Pipeline And Gate Order
 

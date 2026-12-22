@@ -316,8 +316,13 @@
 
   var wsUrl = resolveWsUrl();
   var app = document.getElementById('app');
+  var pageParams = new URLSearchParams(location.search);
   // ?playeronly=true hides the gates, processing controls and pipe outputs
-  if (new URLSearchParams(location.search).get('playeronly') === 'true') app.classList.add('player-only');
+  if (pageParams.get('playeronly') === 'true') app.classList.add('player-only');
+  // ?zoomLevel=1.5 scales the whole page; anything but a positive number is ignored
+  var zoomLevel = Number(pageParams.get('zoomLevel'));
+  if (!isFinite(zoomLevel) || zoomLevel <= 0) zoomLevel = 1;
+  document.documentElement.style.zoom = zoomLevel;
   var connEl = document.getElementById('conn');
   var connText = document.getElementById('connText');
   document.getElementById('wsUrl').textContent = wsUrl;
@@ -837,7 +842,8 @@
   };
 
   function sizeCanvas(c) {
-    var dpr = window.devicePixelRatio || 1;
+    // devicePixelRatio does not include CSS zoom, so factor it in to keep the meters sharp
+    var dpr = (window.devicePixelRatio || 1) * zoomLevel;
     var w = Math.max(1, Math.round(c.clientWidth * dpr));
     var h = Math.max(1, Math.round(c.clientHeight * dpr));
     if (c.width !== w || c.height !== h) {
