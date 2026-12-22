@@ -153,6 +153,8 @@
   .listen input[type=range] { width: 120px; accent-color: var(--open); }
   #listenInfo { font-size: 13px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; margin-left: auto; }
 
+  .player-only .gates, .player-only .controls, .player-only #minimalBtn { display: none; }
+
   footer { margin-top: 18px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 </style>
 </head>
@@ -212,6 +214,7 @@
 
   <section class="listen" id="listen">
     <button type="button" id="listenBtn">&#9654; Listen</button>
+    <button type="button" id="minimalBtn" title="Show only the player and VU meters">Minimal</button>
     <div class="seg" role="group" aria-label="Audio source">
       <button type="button" data-tap="output" title="Gated audio after filters and gain (what gets recorded)">Output</button>
       <button type="button" data-tap="input" title="Raw input before gates, filters and gain">Input</button>
@@ -313,6 +316,8 @@
 
   var wsUrl = resolveWsUrl();
   var app = document.getElementById('app');
+  // ?playeronly=true hides the gates, processing controls and pipe outputs
+  if (new URLSearchParams(location.search).get('playeronly') === 'true') app.classList.add('player-only');
   var connEl = document.getElementById('conn');
   var connText = document.getElementById('connText');
   document.getElementById('wsUrl').textContent = wsUrl;
@@ -490,6 +495,11 @@
 
   listenBtn.addEventListener('click', function () {
     if (listener.enabled) stopListening(); else startListening();
+  });
+  document.getElementById('minimalBtn').addEventListener('click', function () {
+    var params = new URLSearchParams(location.search);
+    params.set('playeronly', 'true');
+    location.search = params.toString();
   });
   tapButtons.forEach(function (b) {
     b.addEventListener('click', function () {
