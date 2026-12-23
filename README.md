@@ -14,7 +14,7 @@ For those concerned that this project is coded in Java, the application does not
 * Can emit gated audio to stdout as WAV clips or raw PCM (`--stdout` / `--stdout-raw`)
 * Can play gated audio directly to a selected hardware output device (`--output-dev`, `--output-devs`)
 * Can launch one or more pipe commands and stream output audio to each command stdin (`--pipe-output` / `--pipe-output-raw`); each one can be given a display name (`--pipe-output-name`), start disabled (`--pipe-output-disabled`), and be switched on/off live from the web dashboard
-* Can publish real-time recorder events over simple JSON WebSocket (`--api-websocket [host:]port`) allowing you to trigger other applications or detect unknown DCS/CTCSS tones. The same port serves a built-in web dashboard (`http://host:port/`) with gate states (including pickers to set or disable the DCS/CTCSS gates), VU meters, a **Listen** button for live in-browser audio (gated output or raw input), live controls for gain, auto gain, voice filter, de-emphasis and silence threshold, and enable/disable switches for each `--pipe-output`.
+* Can publish real-time recorder events over simple JSON WebSocket (`--api-websocket [host:]port`) allowing you to trigger other applications or detect unknown DCS/CTCSS tones. The same port serves a built-in web dashboard (`http://host:port/`) with gate states (including pickers to set or disable the DCS/CTCSS gates), VU meters, a **Listen** button for live in-browser audio (gated output or raw input, optionally at the full source sample rate), live controls for gain, auto gain, voice filter, de-emphasis and silence threshold, and enable/disable switches for each `--pipe-output`.
 * Writes date-organized clips with stream metadata and timestamped filenames
 * Supports post-write automation hooks (`--on-write`) for conversion/upload workflows
 * Includes PHP tools for browsing recordings and managing RTL-SDR pipelines
@@ -207,7 +207,7 @@ $ ./radio-pipe \
       --api-websocket 0.0.0.0:9000
 ```
 
-See `websocket.MD` for event details and examples. Open `http://<host>:9000/` in a browser for a live dashboard showing the stream name, gate states, and VU meters, with a **Listen** button to hear the gated output or raw input live. Click **Minimal** or add `?playeronly=true` to the URL to hide the gates, processing controls and pipe outputs, keeping the header, **Listen** controls and VU meters. This only changes what the page displays; it does not restrict access to the WebSocket commands. Add `zoomLevel=<number>` to scale the page (`1` is normal size, `1.5` is 150%); it can be combined with the other parameters, e.g. `?playeronly=true&zoomLevel=1.5`.
+See `websocket.MD` for event details and examples. Open `http://<host>:9000/` in a browser for a live dashboard showing the stream name, gate states, and VU meters, with a **Listen** button to hear the gated output or raw input live. Click the minimal view icon next to **Listen** or add `?playeronly=true` to the URL to hide the gates, processing controls and pipe outputs, keeping the header, **Listen** controls and VU meters. This only changes what the page displays; it does not restrict access to the WebSocket commands. Add `zoomLevel=<number>` to scale the page (`1` is normal size, `1.5` is 150%); it can be combined with the other parameters, e.g. `?playeronly=true&zoomLevel=1.5`. The fullscreen icon is available in both views.
 
 ## Audio Pipeline And Gate Order
 

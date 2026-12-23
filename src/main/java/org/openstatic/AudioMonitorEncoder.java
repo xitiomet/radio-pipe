@@ -7,9 +7,9 @@ import java.nio.ByteOrder;
 /**
  * Converts processed PCM into compact binary frames for live listening over the websocket API.
  *
- * <p>Audio is down-mixed to mono and decimated (box-filter averaging) so the output rate does
- * not exceed {@link #MAX_OUTPUT_RATE}. Each frame is an 8-byte little-endian header followed by
- * signed 16-bit little-endian samples:
+ * <p>Audio is down-mixed to mono and, unless full rate is requested, decimated (box-filter
+ * averaging) so the output rate does not exceed {@link #MAX_OUTPUT_RATE}. Each frame is an 8-byte
+ * little-endian header followed by signed 16-bit little-endian samples:
  * <pre>
  *   uint8  type        (always 1 = audio)
  *   uint8  tap         (0 = input, 1 = output)
@@ -28,6 +28,7 @@ final class AudioMonitorEncoder {
     static final int MAX_OUTPUT_RATE = 24000;
 
     private final int tapId;
+    private final boolean fullRate;
     private AudioFormat format;
     private boolean supported;
     private int channels;
@@ -38,8 +39,9 @@ final class AudioMonitorEncoder {
     private long accumulator;
     private int accumulatorCount;
 
-    AudioMonitorEncoder(int tapId) {
+    AudioMonitorEncoder(int tapId, boolean fullRate) {
         this.tapId = tapId;
+        this.fullRate = fullRate;
     }
 
     /**
@@ -126,7 +128,7 @@ final class AudioMonitorEncoder {
         if (!this.supported) {
             return;
         }
-        this.factor = Math.max(1, (sampleRate + MAX_OUTPUT_RATE - 1) / MAX_OUTPUT_RATE);
+        this.factor = this.fullRate ? 1 : Math.max(1, (sampleRate + MAX_OUTPUT_RATE - 1) / MAX_OUTPUT_RATE);
         this.outputRate = Math.round(sampleRate / (float) this.factor);
     }
 }

@@ -143,6 +143,13 @@
     padding: 8px 16px; min-width: 110px;
   }
   .listen button:hover { background: #363c48; }
+  .listen .icon-btn { min-width: 0; padding: 8px 10px; align-self: stretch; }
+  .icon-btn svg {
+    display: block; width: 20px; height: 20px; fill: none; stroke: currentColor;
+    stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+  }
+  .icon-btn .icon-exit, .icon-btn.active .icon-enter { display: none; }
+  .icon-btn.active .icon-exit { display: inline; }
   .listen.active #listenBtn { background: var(--open); border-color: var(--open); color: #0d2417; }
   .listen .seg { display: inline-flex; border: 1px solid #3a404c; border-radius: 8px; overflow: hidden; }
   .listen .seg button { border: 0; border-radius: 0; min-width: 0; padding: 8px 14px; background: transparent; font-weight: 500; }
@@ -150,6 +157,7 @@
   .listen .seg button.selected { background: var(--panel-edge); color: var(--text); font-weight: 600; }
   .listen .seg button:not(.selected) { color: var(--muted); }
   .listen label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+  .listen input[type=checkbox] { margin: 0; accent-color: var(--open); }
   .listen input[type=range] { width: 120px; accent-color: var(--open); }
   #listenInfo { font-size: 13px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; margin-left: auto; }
 
@@ -214,11 +222,23 @@
 
   <section class="listen" id="listen">
     <button type="button" id="listenBtn">&#9654; Listen</button>
-    <button type="button" id="minimalBtn" title="Show only the player and VU meters">Minimal</button>
+    <button type="button" class="icon-btn" id="minimalBtn" title="Minimal view" aria-label="Minimal view">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="2"/>
+        <rect x="12" y="12" width="6" height="5" fill="currentColor"/>
+      </svg>
+    </button>
+    <button type="button" class="icon-btn" id="fullscreenBtn" title="Fullscreen" aria-label="Fullscreen" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path class="icon-enter" d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/>
+        <path class="icon-exit" d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/>
+      </svg>
+    </button>
     <div class="seg" role="group" aria-label="Audio source">
       <button type="button" data-tap="output" title="Gated audio after filters and gain (what gets recorded)">Output</button>
       <button type="button" data-tap="input" title="Raw input before gates, filters and gain">Input</button>
     </div>
+    <label title="Send audio at the source sample rate instead of limiting it to 24 kHz (uses more bandwidth)"><input type="checkbox" id="listenFullRate"> Full rate</label>
     <label>Volume <input type="range" id="listenVolume" min="0" max="1.5" step="0.01" value="1"></label>
     <span id="listenInfo"></span>
   </section>
@@ -316,11 +336,15 @@
 
   var wsUrl = resolveWsUrl();
   var app = document.getElementById('app');
-  var pageParams = new URLSearchParams(location.search);
   // ?playeronly=true hides the gates, processing controls and pipe outputs
-  if (pageParams.get('playeronly') === 'true') app.classList.add('player-only');
+  function applyPlayerOnly() {
+    var playerOnly = new URLSearchParams(location.search).get('playeronly') === 'true';
+    app.classList.toggle('player-only', playerOnly);
+  }
+  applyPlayerOnly();
+  window.addEventListener('popstate', applyPlayerOnly);
   // ?zoomLevel=1.5 scales the whole page; anything but a positive number is ignored
-  var zoomLevel = Number(pageParams.get('zoomLevel'));
+  var zoomLevel = Number(new URLSearchParams(location.search).get('zoomLevel'));
   if (!isFinite(zoomLevel) || zoomLevel <= 0) zoomLevel = 1;
   document.documentElement.style.zoom = zoomLevel;
   var connEl = document.getElementById('conn');
@@ -390,6 +414,7 @@
   var listenBtn = document.getElementById('listenBtn');
   var listenInfo = document.getElementById('listenInfo');
   var listenVolume = document.getElementById('listenVolume');
+  var listenFullRate = document.getElementById('listenFullRate');
   var tapButtons = listenPanel.querySelectorAll('.seg button');
 
   var listener = {
@@ -404,10 +429,13 @@
   };
   var storedVolume = parseFloat(localStorage.getItem('radioPipe.listenVolume'));
   if (isFinite(storedVolume)) listenVolume.value = storedVolume;
+  listenFullRate.checked = localStorage.getItem('radioPipe.listenFullRate') === 'true';
 
   function sendListen() {
     if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ command: 'listen', value: listener.enabled, tap: listener.tap }));
+      socket.send(JSON.stringify({
+        command: 'listen', value: listener.enabled, tap: listener.tap, fullRate: listenFullRate.checked
+      }));
     }
   }
 
@@ -504,8 +532,26 @@
   document.getElementById('minimalBtn').addEventListener('click', function () {
     var params = new URLSearchParams(location.search);
     params.set('playeronly', 'true');
-    location.search = params.toString();
+    // Switch in place: a page load would exit fullscreen and stop live audio
+    history.pushState(null, '', '?' + params.toString());
+    applyPlayerOnly();
   });
+
+  var fullscreenBtn = document.getElementById('fullscreenBtn');
+  fullscreenBtn.hidden = !document.fullscreenEnabled;
+  fullscreenBtn.addEventListener('click', function () {
+    var change = document.fullscreenElement
+      ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+    change.catch(function (err) { console.warn('Fullscreen change failed', err); });
+  });
+  document.addEventListener('fullscreenchange', function () {
+    var active = !!document.fullscreenElement;
+    var label = active ? 'Exit fullscreen' : 'Fullscreen';
+    fullscreenBtn.classList.toggle('active', active);
+    fullscreenBtn.title = label;
+    fullscreenBtn.setAttribute('aria-label', label);
+  });
+
   tapButtons.forEach(function (b) {
     b.addEventListener('click', function () {
       listener.tap = b.dataset.tap;
@@ -514,6 +560,10 @@
       if (listener.enabled) sendListen();
       renderListen();
     });
+  });
+  listenFullRate.addEventListener('change', function () {
+    localStorage.setItem('radioPipe.listenFullRate', listenFullRate.checked);
+    if (listener.enabled) sendListen();
   });
   listenVolume.addEventListener('input', function () {
     localStorage.setItem('radioPipe.listenVolume', listenVolume.value);

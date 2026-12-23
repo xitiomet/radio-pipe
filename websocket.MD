@@ -249,7 +249,7 @@ Messages that are not valid JSON, or that omit `command`, are silently ignored.
 - `setDCSGate`: enable/disable the DCS gate (`enabled` boolean, `code` standard octal DCS code)
 - `setCTCSSGate`: enable/disable the CTCSS gate (`enabled` boolean, `code` standard CTCSS tone in Hz)
 - `setPipeOutput`: enable/disable a `--pipe-output` command (`index` integer, `enabled` boolean)
-- `listen`: subscribe this connection to live binary audio frames (`value` boolean, optional `tap`); see [Live audio](#live-audio)
+- `listen`: subscribe this connection to live binary audio frames (`value` boolean, optional `tap`, optional `fullRate` boolean); see [Live audio](#live-audio)
 
 All settings commands take effect immediately on the running stream; the current values are reported in every `status` event.
 
@@ -442,16 +442,17 @@ A client can opt in to receiving the live audio as **binary** WebSocket frames. 
 
 ### listen
 
-Request (`tap` is optional and defaults to `output`):
+Request (`tap` is optional and defaults to `output`; `fullRate` is optional and defaults to `false`):
 
 ```json
-{"command":"listen","value":true,"tap":"output"}
+{"command":"listen","value":true,"tap":"output","fullRate":false}
 ```
 
 - `tap: "output"`: post-gate audio after de-emphasis, voice filter and gain (what gets recorded). Silence is sent while the gate is closed so playback stays continuous.
 - `tap: "input"`: raw decoded input before any gates, filters or gain. Useful for tuning thresholds.
+- `fullRate: true`: send audio at the source sample rate instead of limiting it to 24 kHz (see below). Still mono.
 
-Send the command again with a different `tap` to switch, or with `"value":false` to stop:
+Each request replaces the previous settings, so omitting `fullRate` returns to the 24 kHz limit. Send the command again with a different `tap` or `fullRate` to switch, or with `"value":false` to stop:
 
 ```json
 {"command":"listen","value":false}
@@ -460,7 +461,7 @@ Send the command again with a different `tap` to switch, or with `"value":false`
 Unlike other commands, the `listen` response is sent **only to the requesting connection**, since the subscription is per-connection:
 
 ```json
-{"event":"commandResponse","command":"listen","value":true,"tap":"output","pid":12345,"apiPort":4040,"timestamp":1710938401234}
+{"event":"commandResponse","command":"listen","value":true,"tap":"output","fullRate":false,"pid":12345,"apiPort":4040,"timestamp":1710938401234}
 ```
 
 ### Binary audio frame format
@@ -475,7 +476,7 @@ Each binary frame is an 8-byte little-endian header followed by PCM samples:
 | 4      | uint32   | `sampleRate` | Hz                                      |
 | 8      | int16[]  | samples      | signed 16-bit little-endian             |
 
-Audio is down-sampled by an integer factor so the rate does not exceed 24 kHz (for example 44100 Hz becomes 22050 Hz, 48000 Hz becomes 24000 Hz, and 8000 Hz is sent as-is). Frames arrive roughly every 20 ms. Bandwidth is about 128 kbps at 8 kHz and up to about 384 kbps at 24 kHz. If a client cannot keep up, audio frames for that client are dropped rather than queued without limit.
+By default, audio is down-sampled by an integer factor so the rate does not exceed 24 kHz (for example 44100 Hz becomes 22050 Hz, 48000 Hz becomes 24000 Hz, and 8000 Hz is sent as-is). Frames arrive roughly every 20 ms. Bandwidth is about 128 kbps at 8 kHz and up to about 384 kbps at 24 kHz. With `fullRate`, audio is sent at the source rate, about 706 kbps at 44.1 kHz or 768 kbps at 48 kHz per listener; always read `sampleRate` from the frame header. If a client cannot keep up, audio frames for that client are dropped rather than queued without limit.
 
 Minimal browser playback example:
 

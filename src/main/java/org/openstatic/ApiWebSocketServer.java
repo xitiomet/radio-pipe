@@ -67,10 +67,25 @@ public final class ApiWebSocketServer extends WebSocketServer {
         }
     }
 
-    private final Map<WebSocket, AudioTap> audioListeners = new ConcurrentHashMap<>();
+    private static final class AudioSubscription {
+        private final AudioTap tap;
+        private final boolean fullRate;
+
+        AudioSubscription(AudioTap tap, boolean fullRate) {
+            this.tap = tap;
+            this.fullRate = fullRate;
+        }
+    }
+
+    private final Map<WebSocket, AudioSubscription> audioListeners = new ConcurrentHashMap<>();
+    // Indexed by AudioTap.ordinal()
     private final AudioMonitorEncoder[] audioEncoders = {
-            new AudioMonitorEncoder(AudioTap.INPUT.wireId),
-            new AudioMonitorEncoder(AudioTap.OUTPUT.wireId)
+            new AudioMonitorEncoder(AudioTap.INPUT.wireId, false),
+            new AudioMonitorEncoder(AudioTap.OUTPUT.wireId, false)
+    };
+    private final AudioMonitorEncoder[] fullRateAudioEncoders = {
+            new AudioMonitorEncoder(AudioTap.INPUT.wireId, true),
+            new AudioMonitorEncoder(AudioTap.OUTPUT.wireId, true)
     };
 
     @FunctionalInterface
@@ -141,9 +156,16 @@ public final class ApiWebSocketServer extends WebSocketServer {
         if (tap == null || audioListeners.isEmpty()) {
             return;
         }
+        publishAudio(tap, false, audioEncoders[tap.ordinal()], data, length, format);
+        publishAudio(tap, true, fullRateAudioEncoders[tap.ordinal()], data, length, format);
+    }
+
+    private void publishAudio(AudioTap tap, boolean fullRate, AudioMonitorEncoder encoder,
+                              byte[] data, int length, AudioFormat format) {
         List<WebSocket> targets = null;
-        for (Map.Entry<WebSocket, AudioTap> entry : audioListeners.entrySet()) {
-            if (entry.getValue() != tap) {
+        for (Map.Entry<WebSocket, AudioSubscription> entry : audioListeners.entrySet()) {
+            AudioSubscription subscription = entry.getValue();
+            if (subscription.tap != tap || subscription.fullRate != fullRate) {
                 continue;
             }
             WebSocket connection = entry.getKey();
@@ -158,7 +180,7 @@ public final class ApiWebSocketServer extends WebSocketServer {
         if (targets == null) {
             return;
         }
-        byte[] frame = audioEncoders[tap.ordinal()].encode(data, length, format);
+        byte[] frame = encoder.encode(data, length, format);
         if (frame != null) {
             broadcast(frame, targets);
         }
@@ -176,14 +198,21 @@ public final class ApiWebSocketServer extends WebSocketServer {
         Object value = payload.opt("value");
         String tapId = payload.optString("tap", AudioTap.OUTPUT.id()).trim().toLowerCase(Locale.ROOT);
         AudioTap tap = AudioTap.fromId(tapId);
+        Object fullRate = payload.opt("fullRate");
+        if (fullRate == null) {
+            fullRate = Boolean.FALSE;
+        }
         if (!(value instanceof Boolean)) {
             response.put("error", "listen requires a boolean \"value\" field");
         } else if (tap == null) {
             response.put("error", "tap must be \"input\" or \"output\"");
+        } else if (!(fullRate instanceof Boolean)) {
+            response.put("error", "fullRate must be a boolean");
         } else if ((Boolean) value) {
-            audioListeners.put(connection, tap);
+            audioListeners.put(connection, new AudioSubscription(tap, (Boolean) fullRate));
             response.put("value", true);
             response.put("tap", tap.id());
+            response.put("fullRate", fullRate);
         } else {
             audioListeners.remove(connection);
             response.put("value", false);
