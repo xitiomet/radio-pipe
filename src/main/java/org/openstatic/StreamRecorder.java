@@ -5,6 +5,7 @@ import org.json.JSONObject;
 import javax.sound.sampled.*;
 import java.io.*;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -30,7 +31,8 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 
 /**
- * Utility that connects to a live Icecast/Shoutcast URL or reads audio from
+ * Utility that connects to a live Icecast/Shoutcast URL, tunes in to another
+ * radio-pipe instance over its websocket API, or reads audio from
  * stdin (containerized or raw PCM), decodes the audio, and
  * writes out "clips" whenever the stream is not silent.  Each clip is written
  * to a WAV file inside a folder named for the current date; the filename is the
@@ -112,6 +114,7 @@ public class StreamRecorder {
     private volatile boolean voiceFilterEnabled;
     private volatile boolean deemphasisEnabled;
     private volatile double deemphasisTau;
+    private volatile boolean radioPipeSource;
     private volatile String inputDeviceSelector;
     private volatile AudioFormat inputDeviceCaptureFormat;
     private volatile ApiWebSocketServer apiWebSocketServer;
@@ -271,6 +274,7 @@ public class StreamRecorder {
         this.voiceFilterEnabled = false;
         this.deemphasisEnabled = false;
         this.deemphasisTau = DeemphasisFilter.TAU_75_US;
+        this.radioPipeSource = false;
         this.inputDeviceSelector = null;
         this.inputDeviceCaptureFormat = null;
         this.apiWebSocketServer = null;
@@ -386,6 +390,14 @@ public class StreamRecorder {
     public void setDeviceInput(String deviceSelector, AudioFormat captureFormat) {
         this.inputDeviceSelector = isBlank(deviceSelector) ? null : deviceSelector.trim();
         this.inputDeviceCaptureFormat = captureFormat;
+    }
+
+    /**
+     * Treats the stream URL as a radio-pipe websocket server without checking its HTTP {@code Server}
+     * header first (a reverse proxy may replace that header).
+     */
+    public void setRadioPipeSource(boolean radioPipeSource) {
+        this.radioPipeSource = radioPipeSource;
     }
 
     public void setPipeOutputs(String[] pipeCommands) {
@@ -578,11 +590,21 @@ public class StreamRecorder {
         while (running) {
             try {
                 log("CONNECT", ANSI_BLUE, "Connecting to " + streamUrl);
+                if (this.radioPipeSource) {
+                    runFromRadioPipe(RadioPipeClient.toWebSocketUri(streamUrl));
+                    continue;
+                }
                 HttpURLConnection conn = (HttpURLConnection) streamUrl.openConnection();
                 conn.setRequestProperty("User-Agent", "radio-pipe/1.0");
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(15000);
                 conn.connect();
+                if (RadioPipeClient.isRadioPipeServer(conn.getHeaderField("Server"))) {
+                    URI webSocketUri = RadioPipeClient.toWebSocketUri(conn.getURL());
+                    discardResponse(conn);
+                    runFromRadioPipe(webSocketUri);
+                    continue;
+                }
                 updateStreamLabel(conn);
                 log("STREAM", ANSI_CYAN,
                         "Connected: name=" + streamLabel
@@ -598,6 +620,36 @@ public class StreamRecorder {
                     log("RETRY", ANSI_YELLOW, "Retrying in 5 seconds...");
                     Thread.sleep(5000);
                 }
+            }
+        }
+    }
+
+    private void runFromRadioPipe(URI webSocketUri) throws Exception {
+        log("CONNECT", ANSI_BLUE, "Tuning in to radio-pipe output at " + webSocketUri);
+        RadioPipeClient client = new RadioPipeClient(webSocketUri, this::updateStreamLabel);
+        try {
+            client.open();
+            AudioFormat format = client.awaitFormat(() -> this.running);
+            if (format == null) {
+                return;
+            }
+            log("STREAM", ANSI_CYAN,
+                    "Connected: name=" + streamLabel + ", type=radio-pipe, format=" + describeAudioFormat(format));
+            processRawInput(client.audioStream(), format);
+        } finally {
+            client.close();
+        }
+        if (running) {
+            log("STREAM", ANSI_YELLOW, "radio-pipe host changed its audio format, reconnecting.");
+        }
+    }
+
+    /** Reads the rest of the response so the server does not see its connection reset mid-send. */
+    private static void discardResponse(HttpURLConnection conn) throws IOException {
+        InputStream body = (conn.getResponseCode() >= 400) ? conn.getErrorStream() : conn.getInputStream();
+        if (body != null) {
+            try (InputStream in = body) {
+                in.transferTo(OutputStream.nullOutputStream());
             }
         }
     }
@@ -3162,6 +3214,13 @@ public class StreamRecorder {
                 streamUrl.getPath());
         this.streamTitle = normalizeStreamTitle(headerName);
         this.streamLabel = sanitizeStreamName(this.streamTitle);
+    }
+
+    private void updateStreamLabel(String remoteStreamName) {
+        if (this.streamNameOverride == null && !remoteStreamName.equals(this.streamTitle)) {
+            this.streamTitle = remoteStreamName;
+            this.streamLabel = sanitizeStreamName(remoteStreamName);
+        }
     }
 
     private static boolean isBlank(String value) {

@@ -17,7 +17,7 @@ radio-pipe --stdin -w 127.0.0.1:9000    # local connections only
 - Example: `ws://127.0.0.1:9000`
 - Web dashboard: `http://127.0.0.1:9000/` (connects back to the WebSocket on the same host/port and path, so it also works behind a reverse proxy such as nginx at a sub-path like `/radio/` as long as the proxy forwards WebSocket upgrades; append `?ws=host:port` to point it at a different instance)
 
-Requests that are not WebSocket upgrades are treated as HTTP: files are served from the `www/` folder bundled in the application, unknown paths return `404`, and each HTTP connection is closed after the response is sent.
+Requests that are not WebSocket upgrades are treated as HTTP: files are served from the `www/` folder bundled in the application, unknown paths return `404`, and each HTTP connection is closed after the response is sent. HTTP responses carry a `Server: radio-pipe` header, which `radio-pipe --url http://host:port` uses to recognise another instance and tune in to its [live audio](#live-audio) (`tap: "output"`, `fullRate: true`).
 
 ## Event Messages
 

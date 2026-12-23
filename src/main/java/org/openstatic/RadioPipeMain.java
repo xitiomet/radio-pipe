@@ -33,7 +33,7 @@ public class RadioPipeMain
 
         options.addOption(new Option("?", "help", false, "Shows help"));
         options.addOption(Option.builder("u").longOpt("url").hasArg().argName("URL")
-            .desc("Shoutcast/Icecast stream URL to record (use exactly one of --url, --stdin, --pipe-input, or --input-dev)").build());
+            .desc("Shoutcast/Icecast stream URL to record, or the http/ws address of another radio-pipe --api-websocket server (use exactly one of --url, --stdin, --pipe-input, or --input-dev)").build());
         options.addOption(Option.builder("i").longOpt("stdin")
             .desc("Read audio data from stdin (use exactly one of --url, --stdin, --pipe-input, or --input-dev)").build());
         options.addOption(Option.builder().longOpt("pipe-input").hasArg().argName("COMMAND")
@@ -294,7 +294,9 @@ public class RadioPipeMain
                 stdoutRaw = true; // if any stdout raw format flags are set, we assume stdout raw mode
             }
 
-            URL url = hasUrl ? new URL(cmd.getOptionValue("u")) : null;
+            String urlValue = hasUrl ? cmd.getOptionValue("u").trim() : null;
+            boolean radioPipeUrl = hasUrl && RadioPipeClient.isWebSocketUrl(urlValue);
+            URL url = !hasUrl ? null : (radioPipeUrl ? RadioPipeClient.toHttpUrl(urlValue) : new URL(urlValue));
             boolean hasOutDir = cmd.hasOption("o");
             boolean recordingForcedOff = cmd.hasOption("rec-off");
             Path outDir = null;
@@ -607,6 +609,7 @@ public class RadioPipeMain
                         outputBigEndian,
                         onWriteProgram,
                         streamNameOverride);
+                recorder.setRadioPipeSource(radioPipeUrl);
             }
 
             if (dcsCode != null) {

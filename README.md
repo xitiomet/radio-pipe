@@ -9,7 +9,7 @@ For those concerned that this project is coded in Java, the application does not
 ## Feature Overview
 
 * Records only active audio (RMS gating) to avoid silence-heavy files
-* Accepts stream URLs (`--url`), stdin audio (`--stdin`), command-generated audio (`--pipe-input`), or hardware input devices (`--input-dev`)
+* Accepts stream URLs (`--url`), the output of another RadioPipe instance (`--url http://host:port`), stdin audio (`--stdin`), command-generated audio (`--pipe-input`), or hardware input devices (`--input-dev`)
 * Supports optional DCS/CTCSS gating for tone/code-controlled recording
 * Can emit gated audio to stdout as WAV clips or raw PCM (`--stdout` / `--stdout-raw`)
 * Can play gated audio directly to a selected hardware output device (`--output-dev`, `--output-devs`)
@@ -40,6 +40,12 @@ $ ./radio-pipe \
   -r 8000 -c 1 -b 16
 ```
 `on-clip-written.sh` runs after each clip is produced. The full WAV path is passed as argument 1.
+
+Another RadioPipe instance (one started with `--api-websocket`) can also be used as the source:
+```bash
+$ ./radio-pipe -u http://repeater-pi:9000 -o ./recordings -r 44100
+```
+See [Tuning in to another RadioPipe](#tuning-in-to-another-radiopipe).
 
 stdin example (`arecord`):
 ```bash
@@ -209,6 +215,22 @@ $ ./radio-pipe \
 
 See `websocket.MD` for event details and examples. Open `http://<host>:9000/` in a browser for a live dashboard showing the stream name, gate states, and VU meters, with a **Listen** button to hear the gated output or raw input live. Click the minimal view icon next to **Listen** or add `?playeronly=true` to the URL to hide the gates, processing controls and pipe outputs, keeping the header, **Listen** controls and VU meters. This only changes what the page displays; it does not restrict access to the WebSocket commands. Add `zoomLevel=<number>` to scale the page (`1` is normal size, `1.5` is 150%); it can be combined with the other parameters, e.g. `?playeronly=true&zoomLevel=1.5`. The fullscreen icon is available in both views.
 
+### Tuning in to another RadioPipe
+
+Point `--url` at the `--api-websocket` address of another instance to use its output as your input:
+
+```bash
+$ ./radio-pipe -u http://repeater-pi:9000 --output-dev 0
+$ ./radio-pipe -u wss://example.com/radio/ -o ./recordings -r 44100
+```
+
+* RadioPipe recognises the other instance by its `Server: radio-pipe` HTTP header, then switches to its WebSocket API for the audio and stream name.
+* You receive the remote's **output** stage: after its gates, filters and gain, with silence while its gate is closed. Audio is mono at the remote's input sample rate (about 706 kbps at 44.1 kHz). Local gates, filters and gain are then applied on top.
+* The stream name comes from the remote and is used for filenames and WAV titles, unless `--name` is given.
+* Use a `ws://` or `wss://` URL when the remote is behind a reverse proxy that replaces the `Server` header (nginx does this by default). This skips the header check and connects straight to the WebSocket.
+* If the remote uses `--voice-filter`, sub-audible DCS/CTCSS is filtered out before the audio reaches you, so set `--dcs`/`--ctcss` on the remote instead of locally.
+* If the connection is lost it is retried every 5 seconds.
+
 ## Audio Pipeline And Gate Order
 
 RadioPipe uses one internal processing path regardless of whether audio comes from a network stream or stdin.
@@ -216,7 +238,7 @@ RadioPipe uses one internal processing path regardless of whether audio comes fr
 ### End-to-end audio path
 
 1. Input arrives from one of these sources:
-  * `--url`: Shoutcast/Icecast stream
+  * `--url`: Shoutcast/Icecast stream, or the output stage of another RadioPipe instance
   * `--stdin`: containerized audio from stdin
   * `--stdin --stdin-raw`: raw PCM from stdin using the `--stdin-rate`, `--stdin-channels`, `--stdin-bits`, and optional `--stdin-endian` settings
   * `--pipe-input`: containerized audio from a launched command's stdout
@@ -400,7 +422,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * **Naming/automation**: `-n`, `-x`
 * **WebSocket API**: `--api-websocket`
 
-* -u,--url <URL> – stream URL to capture (mutually exclusive with --stdin)
+* -u,--url <URL> – stream URL to capture, or the `http(s)://` / `ws(s)://` address of another RadioPipe `--api-websocket` server (mutually exclusive with --stdin)
 * -i,--stdin – read audio from stdin (mutually exclusive with --url)
 * --stdin-raw – treat stdin as raw PCM bytes (requires --stdin)
 * --stdin-rate <HZ> – raw stdin sample rate (default matches --sample-rate)
@@ -526,7 +548,7 @@ radio-pipe.exe --url http://example.com/stream.mp3 --stdout -o
 
 `--on-write` requires file recording (`-o`) and is ignored in stdout-only mode.
 
-When recording from --url, filenames default to stream metadata (icy-name/x-audiocast-name/ice-name) unless --name is provided.
+When recording from --url, filenames default to stream metadata (icy-name/x-audiocast-name/ice-name) unless --name is provided. When --url points at another RadioPipe, its stream name is used instead.
 
 WAV files include stream name metadata in the title field.
 

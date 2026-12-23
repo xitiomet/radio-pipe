@@ -34,6 +34,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public final class ApiWebSocketServer extends WebSocketServer {
 
+    /** Value of the HTTP {@code Server} header; {@link RadioPipeClient} uses it to recognise other instances. */
+    static final String SERVER_NAME = "radio-pipe";
     private static final String WEB_ROOT = "/www";
     // Frames queued per client before audio is dropped for that client (~0.5 s at 20 ms chunks).
     private static final int MAX_QUEUED_AUDIO_FRAMES = 25;
@@ -55,6 +57,10 @@ public final class ApiWebSocketServer extends WebSocketServer {
 
         public String id() {
             return this.id;
+        }
+
+        int wireId() {
+            return this.wireId;
         }
 
         static AudioTap fromId(String id) {
@@ -487,7 +493,7 @@ public final class ApiWebSocketServer extends WebSocketServer {
             response.put("Content-Length", Integer.toString(body.length));
             response.put("Cache-Control", "no-store");
             response.put("Connection", "close");
-            response.put("Server", "radio-pipe");
+            response.put("Server", SERVER_NAME);
             response.setContent(body);
             return response;
         }
