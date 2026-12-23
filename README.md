@@ -6,6 +6,10 @@ Built for unattended logging, RadioPipe stores WAV clips in date-based folders a
 
 For those concerned that this project is coded in Java, the application does not require a java environment! radio-pipe is compiled using GraalVM's native-image, and i have provided binaries for windows, linux, and arm64 based devices like the raspberry pi. However this comes with a small price, --input-devs and --output-devs will not work on linux. This is due to an incompatibility with the native libaries. However you can get around this easily by using the JVM version, or using --pipe-input / --pipe-output with arecord or aplay. Or just plain --stdin
 
+## Web interface (used with -w)
+![](https://openstatic.org/projects/radio-pipe/radio-pipe-web.png)
+While radio pipe is primarily a cli tool, it also features a web interface and websocket protocol for live control.
+
 ## Feature Overview
 
 * Records only active audio (RMS gating) to avoid silence-heavy files
