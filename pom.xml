@@ -190,7 +190,8 @@
               <buildArgs>
                 --no-server
                 --no-fallback
-                --enable-url-protocols=ws,wss,https,http
+                --enable-https
+                --enable-http
                 -H:+UseServiceLoaderFeature
                 --allow-incomplete-classpath
                 --report-unsupported-elements-at-runtime
@@ -329,7 +330,8 @@
                 <buildArgs>
                     --no-server
                     --no-fallback
-                    --enable-url-protocols=ws,wss,https,http
+                    --enable-https
+                    --enable-http
                     -H:+UseServiceLoaderFeature
                     --allow-incomplete-classpath
                     --report-unsupported-elements-at-runtime
