@@ -60,7 +60,9 @@ final class IqDemodulator extends InputStream {
         this.coefficients = lowPass(taps, bandwidth / (2.0 * sampleRate));
         this.iHistory = new double[taps];
         this.qHistory = new double[taps];
-        this.dcCoefficient = Math.exp(-2.0 * Math.PI * 20.0 / this.intermediateRate);
+        // DCS words repeat at 5.8 Hz, so a higher NFM corner distorts them enough to break detection.
+        double dcBlockHz = (mode == Mode.NFM) ? 1.0 : 20.0;
+        this.dcCoefficient = Math.exp(-2.0 * Math.PI * dcBlockHz / this.intermediateRate);
         int audioTaps = Math.max(15, (int) Math.ceil(24.0 * intermediateRate / audioRate)) | 1;
         this.audioCoefficients = lowPass(audioTaps, 0.375 * audioRate / intermediateRate);
         this.audioHistory = new double[audioTaps];

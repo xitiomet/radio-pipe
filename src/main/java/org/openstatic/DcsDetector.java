@@ -16,7 +16,7 @@ public final class DcsDetector {
     private static final long PLL_PHASE_MIDPOINT = 0x80000000L;
     private static final long PLL_PHASE_WRAP = 0x1_0000_0000L;
     private static final double FILTER_CUTOFF_HZ = 180.0;
-    private static final double DC_BLOCKER_R = 0.995;
+    private static final double DC_BLOCKER_HZ = 6.4;
     private static final double COMPARATOR_FLOOR_THRESHOLD = 250.0 / 32768.0;
     private static final double COMPARATOR_THRESHOLD_RATIO = 0.45;
     private static final double COMPARATOR_HYSTERESIS_RATIO = 0.20;
@@ -26,6 +26,7 @@ public final class DcsDetector {
     private final long holdSamples;
     private final int confirmScoreThreshold;
     private final double envelopeAlpha;
+    private final double dcBlockerR;
     private final double b0;
     private final double b1;
     private final double b2;
@@ -74,6 +75,7 @@ public final class DcsDetector {
         this.lastConfirmedSample = Long.MIN_VALUE;
 
         double sampleRate = format.getSampleRate();
+        this.dcBlockerR = Math.exp(-2.0 * Math.PI * DC_BLOCKER_HZ / sampleRate);
         double wc = Math.tan(Math.PI * FILTER_CUTOFF_HZ / sampleRate);
         double wcSquared = wc * wc;
         double sqrt2 = Math.sqrt(2.0);
@@ -159,7 +161,7 @@ public final class DcsDetector {
     }
 
     private void processSample(double sample) {
-        double dcBlocked = sample - this.dcBlockPreviousInput + (DC_BLOCKER_R * this.dcBlockPreviousOutput);
+        double dcBlocked = sample - this.dcBlockPreviousInput + (this.dcBlockerR * this.dcBlockPreviousOutput);
         this.dcBlockPreviousInput = sample;
         this.dcBlockPreviousOutput = dcBlocked;
 

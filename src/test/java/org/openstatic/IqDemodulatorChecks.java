@@ -19,6 +19,45 @@ public final class IqDemodulatorChecks {
         testFractionalRate();
         testChunkBoundaries();
         testInvalidFormats();
+        testDcsThroughNfm(8000, 0);
+        testDcsThroughNfm(192000, 1500);
+    }
+
+    /** DCS 134 at 500 Hz deviation, optionally under a 700 Hz voice tone, must hold the DCS gate open. */
+    private static void testDcsThroughNfm(int audioRate, double voiceDeviation) throws Exception {
+        int word = dcsWord(0134);
+        byte[] signal = new byte[RATE * 3 * 4];
+        double phase = 0;
+        double level = 0;
+        for (int n = 0; n < signal.length / 4; n++) {
+            double time = (double) n / RATE;
+            int bit = (word >> ((int) (time * DcsDetector.BITRATE) % 23)) & 1;
+            level += 0.01 * ((bit == 1 ? 1 : -1) - level);
+            phase += 2 * Math.PI * (500 * level + voiceDeviation * Math.sin(2 * Math.PI * 700 * time)) / RATE;
+            int i = (int) Math.round(8000 * Math.cos(phase));
+            int q = (int) Math.round(8000 * Math.sin(phase));
+            signal[n * 4] = (byte) i;
+            signal[n * 4 + 1] = (byte) (i >> 8);
+            signal[n * 4 + 2] = (byte) q;
+            signal[n * 4 + 3] = (byte) (q >> 8);
+        }
+        IqDemodulator demodulator = new IqDemodulator(new AudioInputStream(new ByteArrayInputStream(signal),
+                IQ_FORMAT, AudioSystem.NOT_SPECIFIED), IqDemodulator.Mode.NFM, 12500, audioRate, ignored -> {});
+        AudioFormat format = demodulator.outputFormat();
+        byte[] audio = readAll(demodulator);
+        DcsDetector detector = new DcsDetector(format, 0134);
+        require(detector.consume(audio, audio.length, format), "DCS 134 not detected at " + audioRate + " Hz");
+    }
+
+    private static int dcsWord(int code) {
+        int data = 0x800 | code;
+        int remainder = data << 11;
+        for (int shift = 11; shift >= 0; shift--) {
+            if ((remainder & (1 << (shift + 11))) != 0) {
+                remainder ^= 0xC75 << shift;
+            }
+        }
+        return data | ((remainder & 0x7FF) << 12);
     }
 
     private static void testAmAndRejection() throws Exception {
