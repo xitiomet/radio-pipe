@@ -134,7 +134,7 @@
   .listen {
     background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 10px;
     padding: 12px 16px; margin-bottom: 20px;
-    display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
   }
   .listen.active { border-color: var(--open); }
   .listen button {
@@ -159,7 +159,12 @@
   .listen label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
   .listen input[type=checkbox] { margin: 0; accent-color: var(--open); }
   .listen input[type=range] { width: 120px; accent-color: var(--open); }
-  #listenInfo { font-size: 13px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; margin-left: auto; }
+  /* Shrinks to two short lines beside the volume slider before it wraps to a row of its own */
+  #listenInfo {
+    flex: 1 1 128px; min-width: 0; text-align: right; font-size: 12px; line-height: 1.35;
+    color: var(--muted); font-family: ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums;
+  }
+  #listenInfo:empty { display: none; }
 
   .player-only .gates, .player-only .controls, .player-only #minimalBtn { display: none; }
 
@@ -240,7 +245,7 @@
     </div>
     <label title="Send audio at the source sample rate instead of limiting it to 24 kHz (uses more bandwidth)"><input type="checkbox" id="listenFullRate"> Full rate</label>
     <label>Volume <input type="range" id="listenVolume" min="0" max="1.5" step="0.01" value="1"></label>
-    <span id="listenInfo"></span>
+    <span id="listenInfo" title="Sample rate, bandwidth and audio buffered in the browser"></span>
   </section>
 
   <section class="meters">
@@ -521,8 +526,9 @@
       return;
     }
     var bufferedMs = Math.max(0, (listener.nextTime - listener.ctx.currentTime) * 1000);
-    listenInfo.textContent = listener.sampleRate + ' Hz \u00b7 ' + Math.round(kbps) + ' kbps \u00b7 '
-      + Math.round(bufferedMs) + ' ms buffer';
+    // Non-breaking spaces keep each value with its unit, so lines only break at the separators
+    listenInfo.textContent = (listener.sampleRate / 1000) + '\u00a0kHz \u00b7 ' + Math.round(kbps) + '\u00a0kbps \u00b7 '
+      + Math.round(bufferedMs) + '\u00a0ms';
   }
   setInterval(updateListenInfo, 1000);
 
