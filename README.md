@@ -158,11 +158,11 @@ For a radio that provides stereo I/Q, select its device using the same `--input-
 ./radio-pipe --input-devs
 ./radio-pipe --output-devs
 ./radio-pipe --input-dev 0 --input-dev-sample-rate 192000 \
-  --input-dev-channels 2 --iq-mode NFM --band-pass 12500 \
+  --input-dev-channels 2 --iq-mode NFM --iq-bandwidth 12500 \
   --output-dev 0
 ```
 
-Use `--iq-mode AM` for AM instead. `--band-pass` is the **full centered bandwidth** in Hz and defaults to `12500`; its filter is approximately -6 dB at each edge when the transition fits within the input Nyquist range. Tune the radio so the desired channel is at the center of the I/Q spectrum. Two-offset channel selection and frequency shifting are not supported. The input must be two-channel PCM, with I on the first channel and Q on the second; IQ mode defaults raw and device input channel counts to two. The requested capture format must be supported by the device: IQ mode will not fall back to mono. Raw stdin and raw pipe input also work with their respective rate and format options.
+Use `--iq-mode AM` for AM instead. `--iq-bandwidth` is the **full centered bandwidth** in Hz and defaults to `12500`; its filter is approximately -6 dB at each edge when the transition fits within the input Nyquist range. Tune the radio so the desired channel is at the center of the I/Q spectrum. Two-offset channel selection and frequency shifting are not supported. The input must be two-channel PCM, with I on the first channel and Q on the second; IQ mode defaults raw and device input channel counts to two. The requested capture format must be supported by the device: IQ mode will not fall back to mono. Raw stdin and raw pipe input also work with their respective rate and format options.
 
 The filtered signal is demodulated to mono before the gates and existing audio filters. NFM uses 2.5 kHz deviation for its nominal full-scale audio level; `--deemphasis` is optional and is not applied automatically. AM output level depends on the received carrier level; use `--gain` if needed. This is not an RF squelch: NFM background noise can open the audio RMS gate when no signal is present. Use an appropriate external squelch or tone gate if needed.
 
@@ -274,6 +274,7 @@ RadioPipe uses one internal processing path regardless of whether audio comes fr
 6. If a clip is already open and the gate closes, RadioPipe keeps appending the non-passing tail until the configured silence timeout expires, then closes the clip.
 7. Optional post-gate processing is applied before output when configured:
   * `--deemphasis` applies FM de-emphasis to compensate for transmitter pre-emphasis (runs first)
+  * `--band-pass <LOW> <HIGH>` applies a band-pass with your own cutoffs to passing audio
   * `--voice-filter` applies a voice band-pass (`300-3400 Hz`) to passing audio
   * `--gain <dB>` adds fixed gain (or attenuation)
   * `--auto-gain` adds automatic boost toward a target loudness
@@ -466,12 +467,12 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * **Input source**: `--url` or `--stdin` or `--pipe-input` or `--input-dev` (exactly one is required)
 * **Raw stdin format**: `--stdin-raw`, `--stdin-rate`, `--stdin-channels`, `--stdin-bits`, `--stdin-endian`, `--stdin-unsigned`, `--input-dejitter`
 * **Input device format**: `--input-dev-sample-rate`, `--input-dev-channels`, `--input-dev-bits`, `--input-dev-endian`
-* **I/Q demodulation**: `--iq-mode`, `--band-pass`
+* **I/Q demodulation**: `--iq-mode`, `--iq-bandwidth`
 * **Output modes**: file recording with `-o`, clip/WAV stdout with `--stdout`, raw stdout with `--stdout-raw`, continuous padded raw stream with `--stdout-pad`
 * **Audio/clip parameters**: `-t`, `-s`, `-r`, `-c`, `-b`
 * **Tone/code gating**: `--dcs`, `--ctcss`, `--gate-hold`
 * **Raspberry Pi GPIO**: `--gpio-ptt-high` or `--gpio-ptt-low`, `--gpio-cos-high` or `--gpio-cos-low`
-* **Post-gate processing**: `--deemphasis`, `--voice-filter`, `--gain`, `--auto-gain`
+* **Post-gate processing**: `--deemphasis`, `--band-pass`, `--voice-filter`, `--gain`, `--auto-gain`
 * **Naming/automation**: `-n`, `-x`
 * **WebSocket API**: `--api-websocket`
 
@@ -491,7 +492,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * --input-dev-bits <BITS> – input device capture bit depth (default matches `--bitrate`)
 * --input-dev-endian <ORDER> – input device capture byte order: `little` or `big` (default matches `--endian`)
 * --iq-mode <AM|NFM> – demodulate centered stereo I/Q as AM or narrowband FM
-* --band-pass <HZ> – full centered I/Q channel bandwidth in Hz (default `12500`; requires `--iq-mode`)
+* --iq-bandwidth <HZ> – full centered I/Q channel bandwidth in Hz (default `12500`; requires `--iq-mode`)
 * --stdout – write gated clips to stdout as WAV clip stream
 * --stdout-raw – write gated audio to stdout as raw PCM bytes
 * --stdout-pad – when stdout raw mode is enabled, output a continuous gapless stream (gated audio + silence padding); no halt at startup or mid-stream stall
@@ -520,6 +521,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * --gpio-ptt-high <PIN> / --gpio-ptt-low <PIN> – Raspberry Pi PTT gate: only pass audio while this BCM GPIO pin reads high / low (see [Raspberry Pi GPIO](#raspberry-pi-gpio))
 * --gpio-cos-high <PIN> / --gpio-cos-low <PIN> – Raspberry Pi COS output: drive this BCM GPIO pin high / low while all gates are open, and to the opposite level otherwise
 * --deemphasis [TAU] – apply FM de-emphasis filter to reduce high-frequency hiss from FM demodulation (default `75` µs for Americas/narrowband; use `50` for Europe/Asia)
+* --band-pass <LOW> <HIGH> – apply post-gate audio band-pass filtering between two frequencies in Hz before gain/output (example `--band-pass 300 5000`)
 * --voice-filter – apply post-gate voice band-pass filtering (`300-3400 Hz`) before gain/output
 * --gain <DB> – fixed post-gate gain in dB before recording/stdout (range `-60` to `+60`, default `0`)
 * --auto-gain – enable automatic post-gate boost toward target level (applies after gates, before recording/stdout)
@@ -560,6 +562,8 @@ When using both --dcs and --ctcss, both gates must match for clips to open.
 `--auto-gain` adds automatic post-gate boost on passing audio frames; it can be combined with `--gain`.
 
 `--deemphasis` applies a standard FM de-emphasis curve (single-pole IIR low-pass) to passing audio frames. FM transmitters boost high frequencies (pre-emphasis) before transmission; de-emphasis reverses this and dramatically reduces high-frequency hiss from RTL-SDR or other FM receivers. The optional argument is the time constant in µs: `75` (default, Americas and narrowband land-mobile radio) or `50` (Europe, Asia). De-emphasis runs before the voice filter and gain stages. Note: if your demodulator already applies de-emphasis (e.g. `rtl_fm -E deemp`), you may not need this option, or you can use both for additional noise reduction.
+
+`--band-pass <LOW> <HIGH>` is the same kind of filter as `--voice-filter` (12 dB/octave on each side) with your own cutoff frequencies. It filters the audio itself and does not need `--iq-mode`; with `--iq-mode` it runs on the demodulated audio. `HIGH` must be below half the audio sample rate (the input rate, or the recording sample rate in IQ mode). To select the width of the I/Q channel before demodulation, use `--iq-bandwidth` instead. Because it runs after the gates, it does not affect DCS/CTCSS detection, and noise outside the band can still open the RMS gate.
 
 `--voice-filter` applies a post-gate voice-focused band-pass (`300-3400 Hz`) to passing audio frames before gain/output.
 

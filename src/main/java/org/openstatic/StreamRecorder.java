@@ -122,6 +122,9 @@ public class StreamRecorder {
     private volatile double deemphasisTau;
     private IqDemodulator.Mode iqMode;
     private double iqBandwidth;
+    private boolean bandPassEnabled;
+    private double bandPassLowHz;
+    private double bandPassHighHz;
     private volatile boolean radioPipeSource;
     private volatile String inputDeviceSelector;
     private volatile AudioFormat inputDeviceCaptureFormat;
@@ -545,6 +548,12 @@ public class StreamRecorder {
     void setIqMode(IqDemodulator.Mode mode, double bandwidth) {
         this.iqMode = mode;
         this.iqBandwidth = bandwidth;
+    }
+
+    void setBandPass(double lowHz, double highHz) {
+        this.bandPassEnabled = true;
+        this.bandPassLowHz = lowHz;
+        this.bandPassHighHz = highHz;
     }
 
     public void setVoiceFilterEnabled(boolean voiceFilterEnabled) {
@@ -989,6 +998,12 @@ public class StreamRecorder {
                         "%s demodulation, centered %.0f Hz bandwidth; mono audio at %.0f Hz",
                         this.iqMode, this.iqBandwidth, processingFormat.getSampleRate()));
             }
+            if (this.bandPassEnabled && !BandPassFilter.isValidRange(
+                    processingFormat.getSampleRate(), this.bandPassLowHz, this.bandPassHighHz)) {
+                throw new IOException(String.format(Locale.US,
+                        "band-pass %.0f-%.0f Hz does not fit audio at %.0f Hz (HIGH must be below half the sample rate)",
+                        this.bandPassLowHz, this.bandPassHighHz, processingFormat.getSampleRate()));
+            }
             boolean outputConversionSupported = AudioSystem.isConversionSupported(outputFormat, processingFormat);
             if (!outputConversionSupported) {
                 log("FORMAT", ANSI_YELLOW,
@@ -1015,6 +1030,7 @@ public class StreamRecorder {
             logDeviceConfiguration(activeOutputFormat);
             logPipeConfiguration(activeOutputFormat);
             logDeemphasisConfiguration();
+            logBandPassConfiguration();
             logVoiceFilterConfiguration();
             logGainConfiguration();
             processStream(din, processingFormat, activeOutputFormat);
@@ -1069,7 +1085,10 @@ public class StreamRecorder {
         long inputStallStatusGraceNanos = TimeUnit.MILLISECONDS.toNanos(INPUT_STALL_STATUS_GRACE_MILLIS);
         DeemphasisFilter deemphasisFilter = null;
         double deemphasisFilterTau = Double.NaN;
-        VoiceBandPassFilter voiceBandPassFilter = null;
+        BandPassFilter voiceBandPassFilter = null;
+        BandPassFilter bandPassFilter = this.bandPassEnabled
+                ? BandPassFilter.forRange(processingFormat, this.bandPassLowHz, this.bandPassHighHz)
+                : null;
 
         int padFramesPerTick = Math.max(1, (int) Math.round((STDOUT_READ_POLL_MILLIS / 1000.0) * frameRate));
         int ioChunkBytes = Math.max(frameSize, padFramesPerTick * frameSize);
@@ -1559,13 +1578,18 @@ public class StreamRecorder {
                     if (!this.voiceFilterEnabled) {
                         voiceBandPassFilter = null;
                     } else if (voiceBandPassFilter == null) {
-                        voiceBandPassFilter = VoiceBandPassFilter.forFormat(processingFormat);
+                        voiceBandPassFilter = BandPassFilter.forVoice(processingFormat);
                     }
                     if (gateAllowsAudio && deemphasisFilter != null) {
                         deemphasisFilter.processInPlace(currentBuffer, n, processingFormat);
                     }
+                    if (gateAllowsAudio && bandPassFilter != null) {
+                        bandPassFilter.processInPlace(currentBuffer, n, processingFormat);
+                    }
                     if (gateAllowsAudio && voiceBandPassFilter != null) {
                         voiceBandPassFilter.processInPlace(currentBuffer, n, processingFormat);
+                    }
+                    if (gateAllowsAudio && (bandPassFilter != null || voiceBandPassFilter != null)) {
                         gainReferenceRmsDb = this.rmsGate.evaluate(currentBuffer, n, processingFormat).getRmsDb();
                     }
                     double frameGainDb = this.outputGainDb;
@@ -1913,6 +1937,17 @@ public class StreamRecorder {
         log("FILTER", ANSI_CYAN,
                 "De-emphasis filter enabled: tau=" + DeemphasisFilter.describeTau(this.deemphasisTau)
                         + " applied post-gate before voice filter/gain.");
+    }
+
+    private void logBandPassConfiguration() {
+        if (!this.bandPassEnabled) {
+            return;
+        }
+
+        log("FILTER", ANSI_CYAN,
+                String.format(Locale.US,
+                        "Band-pass filter enabled: post-gate Butterworth %.0f-%.0f Hz (12 dB/octave) before voice filter/gain.",
+                        this.bandPassLowHz, this.bandPassHighHz));
     }
 
     private void logVoiceFilterConfiguration() {

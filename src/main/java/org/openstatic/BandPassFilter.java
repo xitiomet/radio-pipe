@@ -3,21 +3,20 @@ package org.openstatic;
 import javax.sound.sampled.AudioFormat;
 
 /**
- * Voice band-pass filter using cascaded 2nd-order Butterworth biquad sections.
+ * Audio band-pass filter using cascaded 2nd-order Butterworth biquad sections.
  *
- * Implements a high-pass at 300 Hz and a low-pass at 3400 Hz, each as a
- * 2nd-order Butterworth biquad (12 dB/octave rolloff).  This provides much
- * steeper attenuation of out-of-band noise compared to 1st-order IIR filters
- * (6 dB/octave), significantly reducing FM hiss above 3.4 kHz and low-frequency
- * hum below 300 Hz.
+ * Implements a high-pass at the low cutoff and a low-pass at the high cutoff,
+ * each as a 2nd-order Butterworth biquad (12 dB/octave rolloff).  This provides
+ * much steeper attenuation of out-of-band noise compared to 1st-order IIR
+ * filters (6 dB/octave).  The voice preset passes 300-3400 Hz.
  *
  * Operates in-place on 16-bit PCM audio buffers (little- or big-endian,
  * mono or multi-channel).
  */
-public final class VoiceBandPassFilter {
+public final class BandPassFilter {
 
-    private static final double DEFAULT_LOW_CUTOFF_HZ = 300.0;
-    private static final double DEFAULT_HIGH_CUTOFF_HZ = 3400.0;
+    private static final double VOICE_LOW_CUTOFF_HZ = 300.0;
+    private static final double VOICE_HIGH_CUTOFF_HZ = 3400.0;
 
     private final boolean bigEndian;
     private final int channels;
@@ -37,7 +36,7 @@ public final class VoiceBandPassFilter {
     private final double[] lpZ1;
     private final double[] lpZ2;
 
-    private VoiceBandPassFilter(boolean bigEndian, int channels, int frameSize,
+    private BandPassFilter(boolean bigEndian, int channels, int frameSize,
                                 double hpB0, double hpB1, double hpB2,
                                 double hpA1, double hpA2,
                                 double lpB0, double lpB1, double lpB2,
@@ -62,23 +61,40 @@ public final class VoiceBandPassFilter {
     }
 
     /**
-     * Create a voice band-pass filter for the given audio format.
+     * Create a voice band-pass filter (300-3400 Hz, narrowed to fit low sample rates).
      *
      * @param format  PCM audio format (must be 16-bit)
      * @return a new filter instance, or {@code null} if the format is unsupported
      */
-    public static VoiceBandPassFilter forFormat(AudioFormat format) {
+    public static BandPassFilter forVoice(AudioFormat format) {
+        if (format == null) {
+            return null;
+        }
+        double sampleRate = format.getSampleRate();
+        double lowCut = Math.max(50.0, Math.min(VOICE_LOW_CUTOFF_HZ, sampleRate * 0.45));
+        double highCut = Math.max(lowCut + 100.0, Math.min(VOICE_HIGH_CUTOFF_HZ, sampleRate * 0.49));
+        return forRange(format, lowCut, highCut);
+    }
+
+    /** Whether the cutoffs are usable: 0 < low < high < half the sample rate. */
+    static boolean isValidRange(double sampleRate, double lowCut, double highCut) {
+        return lowCut > 0.0 && lowCut < highCut && highCut < sampleRate / 2.0;
+    }
+
+    /**
+     * Create a band-pass filter with explicit cutoff frequencies.
+     *
+     * @param format   PCM audio format (must be 16-bit)
+     * @param lowCut   low cutoff in Hz (-3 dB)
+     * @param highCut  high cutoff in Hz (-3 dB)
+     * @return a new filter instance, or {@code null} if the format or range is unsupported
+     */
+    public static BandPassFilter forRange(AudioFormat format, double lowCut, double highCut) {
         if (format == null || format.getSampleSizeInBits() != 16 || format.getChannels() <= 0) {
             return null;
         }
         double sampleRate = format.getSampleRate();
-        if (!(sampleRate > 0.0)) {
-            return null;
-        }
-
-        double lowCut = Math.max(50.0, Math.min(DEFAULT_LOW_CUTOFF_HZ, sampleRate * 0.45));
-        double highCut = Math.max(lowCut + 100.0, Math.min(DEFAULT_HIGH_CUTOFF_HZ, sampleRate * 0.49));
-        if (highCut <= lowCut) {
+        if (!isValidRange(sampleRate, lowCut, highCut)) {
             return null;
         }
 
@@ -108,7 +124,7 @@ public final class VoiceBandPassFilter {
         double lpA1 = 2.0 * (wLP2 - 1.0) * lpNorm;
         double lpA2 = (1.0 - sqrt2 * wLP + wLP2) * lpNorm;
 
-        return new VoiceBandPassFilter(format.isBigEndian(), format.getChannels(), fs,
+        return new BandPassFilter(format.isBigEndian(), format.getChannels(), fs,
                 hpB0, hpB1, hpB2, hpA1, hpA2,
                 lpB0, lpB1, lpB2, lpA1, lpA2);
     }

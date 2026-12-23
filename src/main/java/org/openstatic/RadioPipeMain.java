@@ -77,7 +77,7 @@ public class RadioPipeMain
             .desc("Input device capture byte order: little or big (default matches --endian)").build());
         options.addOption(Option.builder().longOpt("iq-mode").hasArg().argName("AM|NFM")
             .desc("Demodulate centered stereo I/Q input as AM or narrowband FM").build());
-        options.addOption(Option.builder().longOpt("band-pass").hasArg().argName("HZ")
+        options.addOption(Option.builder().longOpt("iq-bandwidth").hasArg().argName("HZ")
             .desc("Centered IQ channel bandwidth in Hz (default 12500; requires --iq-mode)").build());
         options.addOption(Option.builder().longOpt("input-dejitter").hasArg().argName("MS")
             .desc("Input de-jitter buffer in milliseconds to smooth bursty piped input (default 250)").build());
@@ -172,6 +172,8 @@ public class RadioPipeMain
             .desc("Apply fixed post-gate gain in dB before recording/stdout (range -60 to +60, default 0)").build());
         options.addOption(Option.builder("v").longOpt("voice-filter")
             .desc("Apply post-gate voice band-pass filtering (300-3400 Hz) before gain/output").build());
+        options.addOption(Option.builder().longOpt("band-pass").numberOfArgs(2).argName("LOW HIGH")
+            .desc("Apply post-gate audio band-pass filtering between LOW and HIGH Hz before gain/output (example: --band-pass 300 5000)").build());
         options.addOption(Option.builder().longOpt("deemphasis").hasArg().optionalArg(true).argName("TAU")
             .desc("Apply FM de-emphasis filter (default 75 µs for Americas; use 50 for Europe/Asia)").build());
         options.addOption(Option.builder("a").longOpt("auto-gain")
@@ -377,18 +379,19 @@ public class RadioPipeMain
                     throw new ParseException("iq-mode must be AM or NFM");
                 }
             }
-            if (cmd.hasOption("band-pass") && iqMode == null) {
-                throw new ParseException("--band-pass requires --iq-mode");
+            if (cmd.hasOption("iq-bandwidth") && iqMode == null) {
+                throw new ParseException("--iq-bandwidth requires --iq-mode");
             }
             double iqBandwidth;
             try {
-                iqBandwidth = Double.parseDouble(cmd.getOptionValue("band-pass", "12500"));
+                iqBandwidth = Double.parseDouble(cmd.getOptionValue("iq-bandwidth", "12500"));
             } catch (NumberFormatException ex) {
-                throw new ParseException("band-pass must be a positive bandwidth in Hz");
+                throw new ParseException("iq-bandwidth must be a positive bandwidth in Hz");
             }
             if (!Double.isFinite(iqBandwidth) || iqBandwidth <= 0) {
-                throw new ParseException("band-pass must be a positive bandwidth in Hz");
+                throw new ParseException("iq-bandwidth must be a positive bandwidth in Hz");
             }
+            double[] bandPass = cmd.hasOption("band-pass") ? parseBandPass(cmd.getOptionValues("band-pass")) : null;
             boolean deemphasis = cmd.hasOption("deemphasis");
             double deemphasisTau = DeemphasisFilter.TAU_75_US;
             if (deemphasis) {
@@ -542,6 +545,7 @@ public class RadioPipeMain
                         pipeInputSampleRate,
                         pipeInputBigEndian);
                 validateIqInput(iqMode, iqBandwidth, outputSampleRate, pipeInputRawFormat);
+                validateBandPass(bandPass, iqMode == null ? pipeInputSampleRate : outputSampleRate);
             }
 
             if (useInputDev) {
@@ -569,6 +573,7 @@ public class RadioPipeMain
                         idSampleRate,
                         idBigEndian);
                 validateIqInput(iqMode, iqBandwidth, outputSampleRate, inputDevFormat);
+                validateBandPass(bandPass, iqMode == null ? idSampleRate : outputSampleRate);
             }
 
             StreamRecorder recorder;
@@ -614,6 +619,7 @@ public class RadioPipeMain
                             stdinSampleRate,
                             stdinBigEndian);
                     validateIqInput(iqMode, iqBandwidth, outputSampleRate, stdinFormat);
+                    validateBandPass(bandPass, iqMode == null ? stdinSampleRate : outputSampleRate);
 
                     recorder = new StreamRecorder(
                             System.in,
@@ -663,6 +669,9 @@ public class RadioPipeMain
             }
             recorder.setInputDejitterMillis(inputDejitterMs);
             recorder.setIqMode(iqMode, iqBandwidth);
+            if (bandPass != null) {
+                recorder.setBandPass(bandPass[0], bandPass[1]);
+            }
             recorder.setGateHoldSeconds(gateHoldSeconds);
             recorder.setVoiceFilterEnabled(voiceFilter);
             if (deemphasis) {
@@ -738,6 +747,28 @@ public class RadioPipeMain
             IqDemodulator.validateRates(inputFormat.getSampleRate(), bandwidth, audioRate);
         } catch (IOException e) {
             throw new ParseException(e.getMessage());
+        }
+    }
+
+    private static double[] parseBandPass(String[] values) throws ParseException {
+        double low;
+        double high;
+        try {
+            low = Double.parseDouble(values[0]);
+            high = Double.parseDouble(values[1]);
+        } catch (NumberFormatException e) {
+            throw new ParseException("band-pass requires LOW and HIGH frequencies in Hz (example: --band-pass 300 5000)");
+        }
+        if (values.length != 2 || !(low > 0) || !(high > low) || Double.isInfinite(high)) {
+            throw new ParseException("band-pass requires one LOW HIGH pair in Hz with 0 < LOW < HIGH");
+        }
+        return new double[] { low, high };
+    }
+
+    private static void validateBandPass(double[] bandPass, float audioRate) throws ParseException {
+        if (bandPass != null && !BandPassFilter.isValidRange(audioRate, bandPass[0], bandPass[1])) {
+            throw new ParseException(String.format(Locale.US,
+                    "band-pass HIGH must be below half the audio sample rate (%.0f Hz)", audioRate / 2.0));
         }
     }
 
