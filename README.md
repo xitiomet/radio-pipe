@@ -150,6 +150,24 @@ $ ./radio-pipe --input-dev 0 \
 
 `--input-dev` accepts either a device index from `--input-devs` (example: `--input-dev 0`) or a case-insensitive name/description substring (example: `--input-dev USB`).
 
+### Receiving a centered I/Q channel
+
+For a radio that provides stereo I/Q, select its device using the same `--input-devs` list and specify its actual capture rate. For example, to demodulate a centered 12.5 kHz NFM channel from a 192 kHz I/Q stream:
+
+```bash
+./radio-pipe --input-devs
+./radio-pipe --output-devs
+./radio-pipe --input-dev 0 --input-dev-sample-rate 192000 \
+  --input-dev-channels 2 --iq-mode NFM --band-pass 12500 \
+  --output-dev 0
+```
+
+Use `--iq-mode AM` for AM instead. `--band-pass` is the **full centered bandwidth** in Hz and defaults to `12500`; its filter is approximately -6 dB at each edge when the transition fits within the input Nyquist range. Tune the radio so the desired channel is at the center of the I/Q spectrum. Two-offset channel selection and frequency shifting are not supported. The input must be two-channel PCM, with I on the first channel and Q on the second; IQ mode defaults raw and device input channel counts to two. The requested capture format must be supported by the device: IQ mode will not fall back to mono. Raw stdin and raw pipe input also work with their respective rate and format options.
+
+The filtered signal is demodulated to mono before the gates and existing audio filters. NFM uses 2.5 kHz deviation for its nominal full-scale audio level; `--deemphasis` is optional and is not applied automatically. AM output level depends on the received carrier level; use `--gain` if needed. This is not an RF squelch: NFM background noise can open the audio RMS gate when no signal is present. Use an appropriate external squelch or tone gate if needed.
+
+The demodulated processing rate follows `--recording-sample-rate` (or `--sample-rate`, default 8000 Hz); it must be between 1000 Hz and the I/Q input rate. Audio is low-pass filtered before resampling, with a cutoff at 37.5% of that rate (3 kHz at 8 kHz). For the smoothest continuous raw output, set its `--stdout-rate` or `--pipe-output-rate` to the same rate. The channel bandwidth must be positive, below the input sample rate, and not so narrow that its filter exceeds 4095 taps.
+
 If the input device disappears (for example a loose USB connection) or stops delivering audio for 3 seconds, radio-pipe saves any clip in progress, closes the device, and keeps trying to reopen it (1 s, 2 s, 4 s, then every 5 s) until it returns. The device is looked up again on every attempt, so a name selector such as `--input-dev USB` is more reliable than an index, which can change after the device is re-plugged. The same retry applies if the device is not present when radio-pipe starts.
 
 pipe output example (launch process and send WAV clip stream to stdin):
@@ -249,7 +267,7 @@ RadioPipe uses one internal processing path regardless of whether audio comes fr
   * `--pipe-input`: containerized audio from a launched command's stdout
   * `--pipe-input --pipe-input-raw`: raw PCM from a launched command's stdout using `--pipe-input-rate`, `--pipe-input-channels`, `--pipe-input-bits`, and optional `--pipe-input-endian`
   * `--input-dev`: audio from a hardware input device using `--input-dev-sample-rate`, `--input-dev-channels`, `--input-dev-bits`, and optional `--input-dev-endian`
-2. The input is decoded into signed 16-bit PCM for analysis.
+2. The input is decoded into signed 16-bit PCM for analysis. With `--iq-mode`, stereo I/Q is filtered and demodulated to mono audio at the recording sample rate before analysis.
 3. An input de-jitter buffer smooths short read stalls before the gate logic runs. Once filled to its target depth it releases audio at the real-time sample rate, and if a stall drains it completely it refills to the target depth before resuming.
 4. Audio is processed in small chunks and evaluated by the gate stages described below.
 5. If the gate is open, audio is counted as active sound and starts or continues a clip.
@@ -448,6 +466,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * **Input source**: `--url` or `--stdin` or `--pipe-input` or `--input-dev` (exactly one is required)
 * **Raw stdin format**: `--stdin-raw`, `--stdin-rate`, `--stdin-channels`, `--stdin-bits`, `--stdin-endian`, `--stdin-unsigned`, `--input-dejitter`
 * **Input device format**: `--input-dev-sample-rate`, `--input-dev-channels`, `--input-dev-bits`, `--input-dev-endian`
+* **I/Q demodulation**: `--iq-mode`, `--band-pass`
 * **Output modes**: file recording with `-o`, clip/WAV stdout with `--stdout`, raw stdout with `--stdout-raw`, continuous padded raw stream with `--stdout-pad`
 * **Audio/clip parameters**: `-t`, `-s`, `-r`, `-c`, `-b`
 * **Tone/code gating**: `--dcs`, `--ctcss`, `--gate-hold`
@@ -460,7 +479,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * -i,--stdin – read audio from stdin (mutually exclusive with --url)
 * --stdin-raw – treat stdin as raw PCM bytes (requires --stdin)
 * --stdin-rate <HZ> – raw stdin sample rate (default matches --sample-rate)
-* --stdin-channels <N> – raw stdin channels (default matches --channels)
+* --stdin-channels <N> – raw stdin channels (default matches --channels, or 2 in IQ mode)
 * --stdin-bits <BITS> – raw stdin bit depth (default matches --bitrate)
 * --stdin-endian <ORDER> – raw stdin byte order: `little` or `big` (default matches --endian)
 * --stdin-unsigned – raw stdin encoding is unsigned PCM (default signed PCM)
@@ -468,9 +487,11 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * --input-dev <DEVICE> – read audio from a hardware input device (index from `--input-devs` or mixer name)
 * --input-devs – list available hardware input devices and exit
 * --input-dev-sample-rate <HZ> – input device capture sample rate in Hz (default matches `--sample-rate`)
-* --input-dev-channels <N> – input device capture channel count (default matches `--channels`)
+* --input-dev-channels <N> – input device capture channel count (default matches `--channels`, or 2 in IQ mode)
 * --input-dev-bits <BITS> – input device capture bit depth (default matches `--bitrate`)
 * --input-dev-endian <ORDER> – input device capture byte order: `little` or `big` (default matches `--endian`)
+* --iq-mode <AM|NFM> – demodulate centered stereo I/Q as AM or narrowband FM
+* --band-pass <HZ> – full centered I/Q channel bandwidth in Hz (default `12500`; requires `--iq-mode`)
 * --stdout – write gated clips to stdout as WAV clip stream
 * --stdout-raw – write gated audio to stdout as raw PCM bytes
 * --stdout-pad – when stdout raw mode is enabled, output a continuous gapless stream (gated audio + silence padding); no halt at startup or mid-stream stall

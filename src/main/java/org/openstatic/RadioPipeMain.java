@@ -75,6 +75,10 @@ public class RadioPipeMain
             .desc("Input device capture bit depth (default matches --bitrate)").build());
         options.addOption(Option.builder().longOpt("input-dev-endian").hasArg().argName("ORDER")
             .desc("Input device capture byte order: little or big (default matches --endian)").build());
+        options.addOption(Option.builder().longOpt("iq-mode").hasArg().argName("AM|NFM")
+            .desc("Demodulate centered stereo I/Q input as AM or narrowband FM").build());
+        options.addOption(Option.builder().longOpt("band-pass").hasArg().argName("HZ")
+            .desc("Centered IQ channel bandwidth in Hz (default 12500; requires --iq-mode)").build());
         options.addOption(Option.builder().longOpt("input-dejitter").hasArg().argName("MS")
             .desc("Input de-jitter buffer in milliseconds to smooth bursty piped input (default 250)").build());
         options.addOption(Option.builder().longOpt("stdout")
@@ -365,6 +369,26 @@ public class RadioPipeMain
             }
             boolean autoGain = cmd.hasOption("auto-gain");
             boolean voiceFilter = cmd.hasOption("voice-filter");
+            IqDemodulator.Mode iqMode = null;
+            if (cmd.hasOption("iq-mode")) {
+                try {
+                    iqMode = IqDemodulator.Mode.valueOf(cmd.getOptionValue("iq-mode").toUpperCase(Locale.ROOT));
+                } catch (IllegalArgumentException ex) {
+                    throw new ParseException("iq-mode must be AM or NFM");
+                }
+            }
+            if (cmd.hasOption("band-pass") && iqMode == null) {
+                throw new ParseException("--band-pass requires --iq-mode");
+            }
+            double iqBandwidth;
+            try {
+                iqBandwidth = Double.parseDouble(cmd.getOptionValue("band-pass", "12500"));
+            } catch (NumberFormatException ex) {
+                throw new ParseException("band-pass must be a positive bandwidth in Hz");
+            }
+            if (!Double.isFinite(iqBandwidth) || iqBandwidth <= 0) {
+                throw new ParseException("band-pass must be a positive bandwidth in Hz");
+            }
             boolean deemphasis = cmd.hasOption("deemphasis");
             double deemphasisTau = DeemphasisFilter.TAU_75_US;
             if (deemphasis) {
@@ -491,7 +515,7 @@ public class RadioPipeMain
 
             if (pipeInputRaw) {
                 float pipeInputSampleRate = Float.parseFloat(cmd.getOptionValue("pipe-input-rate", String.valueOf(defaultSampleRate)));
-                int pipeInputChannels = Integer.parseInt(cmd.getOptionValue("pipe-input-channels", String.valueOf(defaultChannels)));
+                int pipeInputChannels = Integer.parseInt(cmd.getOptionValue("pipe-input-channels", String.valueOf(iqMode == null ? defaultChannels : 2)));
                 int pipeInputBitDepth = Integer.parseInt(cmd.getOptionValue("pipe-input-bits", String.valueOf(defaultBitDepth)));
                 boolean pipeInputBigEndian = resolveEndianOption(cmd, "pipe-input-endian", defaultBigEndian);
                 boolean pipeInputUnsigned = cmd.hasOption("pipe-input-unsigned");
@@ -517,11 +541,12 @@ public class RadioPipeMain
                         pipeInputChannels * (pipeInputBitDepth / 8),
                         pipeInputSampleRate,
                         pipeInputBigEndian);
+                validateIqInput(iqMode, iqBandwidth, outputSampleRate, pipeInputRawFormat);
             }
 
             if (useInputDev) {
                 float idSampleRate = Float.parseFloat(cmd.getOptionValue("input-dev-sample-rate", String.valueOf(defaultSampleRate)));
-                int idChannels = Integer.parseInt(cmd.getOptionValue("input-dev-channels", String.valueOf(defaultChannels)));
+                int idChannels = Integer.parseInt(cmd.getOptionValue("input-dev-channels", String.valueOf(iqMode == null ? defaultChannels : 2)));
                 int idBitDepth = Integer.parseInt(cmd.getOptionValue("input-dev-bits", String.valueOf(defaultBitDepth)));
                 boolean idBigEndian = resolveEndianOption(cmd, "input-dev-endian", defaultBigEndian);
 
@@ -543,6 +568,7 @@ public class RadioPipeMain
                         idChannels * (idBitDepth / 8),
                         idSampleRate,
                         idBigEndian);
+                validateIqInput(iqMode, iqBandwidth, outputSampleRate, inputDevFormat);
             }
 
             StreamRecorder recorder;
@@ -561,7 +587,7 @@ public class RadioPipeMain
             } else if (useStdin || usePipeInput) {
                 if (stdinRaw) {
                     float stdinSampleRate = Float.parseFloat(cmd.getOptionValue("stdin-rate", String.valueOf(defaultSampleRate)));
-                    int stdinChannels = Integer.parseInt(cmd.getOptionValue("stdin-channels", String.valueOf(defaultChannels)));
+                    int stdinChannels = Integer.parseInt(cmd.getOptionValue("stdin-channels", String.valueOf(iqMode == null ? defaultChannels : 2)));
                     int stdinBitDepth = Integer.parseInt(cmd.getOptionValue("stdin-bits", String.valueOf(defaultBitDepth)));
                     boolean stdinBigEndian = resolveEndianOption(cmd, "stdin-endian", defaultBigEndian);
                     boolean stdinUnsigned = cmd.hasOption("stdin-unsigned");
@@ -587,6 +613,7 @@ public class RadioPipeMain
                             stdinChannels * (stdinBitDepth / 8),
                             stdinSampleRate,
                             stdinBigEndian);
+                    validateIqInput(iqMode, iqBandwidth, outputSampleRate, stdinFormat);
 
                     recorder = new StreamRecorder(
                             System.in,
@@ -635,6 +662,7 @@ public class RadioPipeMain
                 recorder.setRequiredCtcssTone(ctcssToneHz);
             }
             recorder.setInputDejitterMillis(inputDejitterMs);
+            recorder.setIqMode(iqMode, iqBandwidth);
             recorder.setGateHoldSeconds(gateHoldSeconds);
             recorder.setVoiceFilterEnabled(voiceFilter);
             if (deemphasis) {
@@ -695,6 +723,21 @@ public class RadioPipeMain
             if (apiWebSocketServer != null) {
                 apiWebSocketServer.shutdownQuietly();
             }
+        }
+    }
+
+    private static void validateIqInput(IqDemodulator.Mode mode, double bandwidth, float audioRate,
+                                        AudioFormat inputFormat) throws ParseException {
+        if (mode == null) {
+            return;
+        }
+        if (inputFormat.getChannels() != 2) {
+            throw new ParseException("IQ mode requires two input channels (I and Q)");
+        }
+        try {
+            IqDemodulator.validateRates(inputFormat.getSampleRate(), bandwidth, audioRate);
+        } catch (IOException e) {
+            throw new ParseException(e.getMessage());
         }
     }
 

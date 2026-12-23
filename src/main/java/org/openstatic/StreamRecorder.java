@@ -120,6 +120,8 @@ public class StreamRecorder {
     private volatile boolean voiceFilterEnabled;
     private volatile boolean deemphasisEnabled;
     private volatile double deemphasisTau;
+    private IqDemodulator.Mode iqMode;
+    private double iqBandwidth;
     private volatile boolean radioPipeSource;
     private volatile String inputDeviceSelector;
     private volatile AudioFormat inputDeviceCaptureFormat;
@@ -540,6 +542,11 @@ public class StreamRecorder {
         return this.deemphasisEnabled;
     }
 
+    void setIqMode(IqDemodulator.Mode mode, double bandwidth) {
+        this.iqMode = mode;
+        this.iqBandwidth = bandwidth;
+    }
+
     public void setVoiceFilterEnabled(boolean voiceFilterEnabled) {
         this.voiceFilterEnabled = voiceFilterEnabled;
     }
@@ -824,6 +831,10 @@ public class StreamRecorder {
 
         DataLine.Info lineInfo = new DataLine.Info(TargetDataLine.class, captureFormat);
         if (!mixer.isLineSupported(lineInfo)) {
+            if (this.iqMode != null) {
+                throw new IOException("Selected input device does not support the requested IQ capture format: "
+                        + describeAudioFormat(captureFormat));
+            }
             captureFormat = new AudioFormat(
                     AudioFormat.Encoding.PCM_SIGNED,
                     44100.0f,
@@ -941,6 +952,9 @@ public class StreamRecorder {
 
     private void processInput(AudioInputStream audio) throws Exception {
         AudioFormat baseFormat = audio.getFormat();
+        if (this.iqMode != null && baseFormat.getChannels() != 2) {
+            throw new IOException("IQ mode requires two input channels (I and Q)");
+        }
         log("FORMAT", ANSI_CYAN,
                 String.format("Input format: %.0f Hz, %d channel(s), %s",
                         baseFormat.getSampleRate(),
@@ -965,22 +979,31 @@ public class StreamRecorder {
                 outputSampleRate,
             outputBigEndian);
 
-        try (AudioInputStream din = AudioSystem.getAudioInputStream(decodedFormat, audio)) {
-            boolean outputConversionSupported = AudioSystem.isConversionSupported(outputFormat, decodedFormat);
+        try (AudioInputStream decoded = AudioSystem.getAudioInputStream(decodedFormat, audio);
+             AudioInputStream din = this.iqMode == null ? decoded
+                     : new IqDemodulator(decoded, this.iqMode, this.iqBandwidth, this.outputSampleRate,
+                             this.inputBytesTotal::addAndGet).audioStream()) {
+            AudioFormat processingFormat = din.getFormat();
+            if (this.iqMode != null) {
+                log("IQ", ANSI_CYAN, String.format(
+                        "%s demodulation, centered %.0f Hz bandwidth; mono audio at %.0f Hz",
+                        this.iqMode, this.iqBandwidth, processingFormat.getSampleRate()));
+            }
+            boolean outputConversionSupported = AudioSystem.isConversionSupported(outputFormat, processingFormat);
             if (!outputConversionSupported) {
                 log("FORMAT", ANSI_YELLOW,
                         "Requested output format is not supported by this JVM; using decoded stream format.");
             }
-            AudioFormat activeOutputFormat = outputConversionSupported ? outputFormat : decodedFormat;
+            AudioFormat activeOutputFormat = outputConversionSupported ? outputFormat : processingFormat;
             String gateDescription = this.rmsGate.isEnabled()
                     ? String.format("silence threshold %.1f dB for %.1f s", this.rmsGate.getThresholdDb(), silenceDurationSeconds)
                     : "RMS gate disabled";
             log("READY", ANSI_GREEN,
                     String.format(
                         "Monitoring audio at %.0f Hz, %d channel(s), %d-bit; clip output %.0f Hz, %d channel(s), %d-bit %s-endian; %s",
-                            decodedFormat.getSampleRate(),
-                            decodedFormat.getChannels(),
-                            decodedFormat.getSampleSizeInBits(),
+                            processingFormat.getSampleRate(),
+                            processingFormat.getChannels(),
+                            processingFormat.getSampleSizeInBits(),
                             activeOutputFormat.getSampleRate(),
                             activeOutputFormat.getChannels(),
                             activeOutputFormat.getSampleSizeInBits(),
@@ -994,7 +1017,7 @@ public class StreamRecorder {
             logDeemphasisConfiguration();
             logVoiceFilterConfiguration();
             logGainConfiguration();
-            processStream(din, decodedFormat, activeOutputFormat);
+            processStream(din, processingFormat, activeOutputFormat);
         }
     }
 
@@ -1100,7 +1123,9 @@ public class StreamRecorder {
             try {
                 int n;
                 while (running && (n = din.read(readBuffer)) != -1) {
-                    inputBytesTotal.addAndGet(n);
+                    if (iqMode == null) {
+                        inputBytesTotal.addAndGet(n);
+                    }
                     byte[] copy = Arrays.copyOf(readBuffer, n);
                     readQueue.put(StreamReadResult.data(copy, n));
                 }
