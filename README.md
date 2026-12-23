@@ -15,6 +15,7 @@ While radio pipe is primarily a cli tool, it also features a web interface and w
 * Records only active audio (RMS gating) to avoid silence-heavy files
 * Accepts stream URLs (`--url`), the output of another RadioPipe instance (`--url http://host:port`), stdin audio (`--stdin`), command-generated audio (`--pipe-input`), or hardware input devices (`--input-dev`)
 * Supports optional DCS/CTCSS gating for tone/code-controlled recording
+* On a Raspberry Pi, can gate audio with a GPIO push-to-talk input (`--gpio-ptt-high` / `--gpio-ptt-low`) and signal open gates on a GPIO output (`--gpio-cos-high` / `--gpio-cos-low`)
 * Can emit gated audio to stdout as WAV clips or raw PCM (`--stdout` / `--stdout-raw`)
 * Can play gated audio directly to a selected hardware output device (`--output-dev`, `--output-devs`)
 * Can launch one or more pipe commands and stream output audio to each command stdin (`--pipe-output` / `--pipe-output-raw`); each one can be given a display name (`--pipe-output-name`), start disabled (`--pipe-output-disabled`), and be switched on/off live from the web dashboard
@@ -272,24 +273,28 @@ RadioPipe uses one internal processing path regardless of whether audio comes fr
 
 Each chunk is checked in this order:
 
-1. DCS gate, if `--dcs` is configured
+1. PTT gate, if `--gpio-ptt-high` or `--gpio-ptt-low` is configured
+  * The GPIO pin is read for each chunk; the gate is open while the pin is at its active level.
+  * `--gate-hold` does not apply. If the pin can't be read, the gate stays closed.
+  * If this stage fails, the blocking reason becomes `ptt`.
+2. DCS gate, if `--dcs` is configured
   * The chunk is checked for the required DCS code.
   * If the code was recently present and `--gate-hold` is greater than `0`, the DCS gate can stay open for the grace period.
   * If this stage fails, the blocking reason becomes `dcs`.
-2. CTCSS gate, if `--ctcss` is configured
+3. CTCSS gate, if `--ctcss` is configured
   * The chunk is checked for the required CTCSS tone.
   * Like DCS, it can remain open briefly using the same `--gate-hold` grace period.
   * If this stage fails, the blocking reason becomes `ctcss`.
-3. RMS silence gate
+4. RMS silence gate
   * The chunk RMS level is measured in dB.
   * If it is below the configured silence threshold, the chunk is blocked.
-  * This stage runs after DCS/CTCSS and reports `silence` when those gates are already passing.
+  * This stage runs after PTT/DCS/CTCSS and reports `silence` when those gates are already passing.
   * A threshold of `-200` dB disables this stage. That is the default when only raw/device outputs are used without recording and `-t` is not given.
 
 The gate only passes audio when all active checks are true:
 
 ```text
-dcs match AND ctcss match AND not silent
+ptt active AND dcs match AND ctcss match AND not silent
 ```
 
 If a gate is not configured, that stage is treated as already open.
@@ -299,10 +304,34 @@ If a gate is not configured, that stage is treated as already open.
 When more than one condition could block audio, RadioPipe reports the first failing stage in this fixed order:
 
 ```text
-dcs -> ctcss -> silence
+ptt -> dcs -> ctcss -> silence
 ```
 
-That means DCS is reported first, then CTCSS, and `silence` is only reported when tone/code gates pass but RMS is still below threshold.
+That means PTT is reported first, then DCS, then CTCSS, and `silence` is only reported when the PTT and tone/code gates pass but RMS is still below threshold.
+
+### Raspberry Pi GPIO
+
+Key a transmitter from a push button wired between GPIO 17 and ground, and light an LED on GPIO 27 while audio passes:
+
+```bash
+$ ./radio-pipe --input-dev 1 --output-dev 0 --gpio-ptt-low 17 --gpio-cos-high 27
+```
+
+Pins are BCM numbers on the 40-pin header (`0`-`27`), not physical pin positions. Each option names the pin's active level:
+
+| Option | Pin | Active when |
+| --- | --- | --- |
+| `--gpio-ptt-high` | input | high opens the PTT gate |
+| `--gpio-ptt-low` | input | low opens the PTT gate |
+| `--gpio-cos-high` | output | driven high while all gates are open |
+| `--gpio-cos-low` | output | driven low while all gates are open |
+
+* GPIO inputs are 3.3 V only, and outputs supply a few mA, so drive relays through a transistor or driver board.
+* RadioPipe doesn't change a pin's pull resistor. At power-on, GPIO 0-8 are pulled up and 9-27 are pulled down, so an unconnected GPIO 17 reads low. For the button above, add `gpio=17=ip,pu` to `/boot/firmware/config.txt` and reboot, or fit an external pull-up; otherwise the PTT gate is always open.
+* COS follows the gates immediately, without waiting for the clip to close (`--silence`). With the RMS gate enabled it also drops during pauses in speech.
+* COS goes inactive when the input stalls or disconnects and when RadioPipe exits. It can't be released if RadioPipe is killed with `SIGKILL`.
+* The PTT pin is read as audio leaves the `--input-dejitter` buffer (default 250 ms), so that much audio from just before the press is let through, and as much from just before the release is cut. Lower it, or use `0`, for tighter keying.
+* The user running RadioPipe needs to be in the `gpio` group. RadioPipe exits at startup if a pin is in use by another program. The pins stay exported in `/sys/class/gpio` after exit, so that COS holds its inactive level.
 
 ### Clip close behavior
 
@@ -422,6 +451,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * **Output modes**: file recording with `-o`, clip/WAV stdout with `--stdout`, raw stdout with `--stdout-raw`, continuous padded raw stream with `--stdout-pad`
 * **Audio/clip parameters**: `-t`, `-s`, `-r`, `-c`, `-b`
 * **Tone/code gating**: `--dcs`, `--ctcss`, `--gate-hold`
+* **Raspberry Pi GPIO**: `--gpio-ptt-high` or `--gpio-ptt-low`, `--gpio-cos-high` or `--gpio-cos-low`
 * **Post-gate processing**: `--deemphasis`, `--voice-filter`, `--gain`, `--auto-gain`
 * **Naming/automation**: `-n`, `-x`
 * **WebSocket API**: `--api-websocket`
@@ -466,6 +496,8 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * --dcs <CODE> – optional DCS gate code (octal, example `023`; must be a standard DCS code); clip audio only while matching DCS is detected
 * --ctcss <HZ> – optional CTCSS gate tone in Hz (example `100.0`; must be a standard CTCSS tone, 67.0–254.1 Hz); clip audio only while matching tone is detected
 * --gate-hold <SECONDS> – additional grace time to keep DCS/CTCSS gates open after decode drops (default `0`)
+* --gpio-ptt-high <PIN> / --gpio-ptt-low <PIN> – Raspberry Pi PTT gate: only pass audio while this BCM GPIO pin reads high / low (see [Raspberry Pi GPIO](#raspberry-pi-gpio))
+* --gpio-cos-high <PIN> / --gpio-cos-low <PIN> – Raspberry Pi COS output: drive this BCM GPIO pin high / low while all gates are open, and to the opposite level otherwise
 * --deemphasis [TAU] – apply FM de-emphasis filter to reduce high-frequency hiss from FM demodulation (default `75` µs for Americas/narrowband; use `50` for Europe/Asia)
 * --voice-filter – apply post-gate voice band-pass filtering (`300-3400 Hz`) before gain/output
 * --gain <DB> – fixed post-gate gain in dB before recording/stdout (range `-60` to `+60`, default `0`)

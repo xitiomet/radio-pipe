@@ -2,7 +2,7 @@
 
 When `--api-websocket [host:]port` (or `-w`) is provided, Radio Pipe starts an embedded WebSocket server and publishes real-time JSON event messages.
 
-The same port also answers plain HTTP `GET` requests and serves a built-in web dashboard, so you can open `http://host:port/` in a browser to see the stream name, gate states (overall, DCS, CTCSS, RMS) and VU meters for `rmsDb` and `outputDb`. The DCS and CTCSS cards each have a picker to turn that gate off or set it to any standard code/tone (sends [`setDCSGate`](#setdcsgate) / [`setCTCSSGate`](#setctcssgate)). The dashboard also has a **Listen** control that plays the live audio in the browser (see [Live audio](#live-audio)), a **Processing** card with switches for auto gain, voice filter and de-emphasis plus sliders for gain and silence threshold (these send the [commands](#commands) below and stay in sync via `status`), and, when `--pipe-output` is used, a **Pipe outputs** card listing each pipe output by its `--pipe-output-name` (or command) with a switch to enable/disable it (sends [`setPipeOutput`](#setpipeoutput)).
+The same port also answers plain HTTP `GET` requests and serves a built-in web dashboard, so you can open `http://host:port/` in a browser to see the stream name, gate states (overall, DCS, CTCSS, RMS, and PTT when configured) and VU meters for `rmsDb` and `outputDb`. The DCS and CTCSS cards each have a picker to turn that gate off or set it to any standard code/tone (sends [`setDCSGate`](#setdcsgate) / [`setCTCSSGate`](#setctcssgate)). The dashboard also has a **Listen** control that plays the live audio in the browser (see [Live audio](#live-audio)), a **Processing** card with switches for auto gain, voice filter and de-emphasis plus sliders for gain and silence threshold (these send the [commands](#commands) below and stay in sync via `status`), and, when `--pipe-output` is used, a **Pipe outputs** card listing each pipe output by its `--pipe-output-name` (or command) with a switch to enable/disable it (sends [`setPipeOutput`](#setpipeoutput)).
 
 ## Enable
 
@@ -31,6 +31,8 @@ Common fields in every packet:
 
 ### Event Type Summary
 
+- `pttPressed`: GPIO PTT gate opened
+- `pttReleased`: GPIO PTT gate closed
 - `dcsDetected`: configured DCS gate opened
 - `dcsGone`: configured DCS gate closed
 - `ctcssDetected`: configured CTCSS gate opened
@@ -42,6 +44,18 @@ Common fields in every packet:
 - `hookResult`: output line and/or completion from hook process
 - `status`: periodic snapshot event (every 250ms)
 - `commandResponse`: reply to an incoming command sent by a client (see [Commands](#commands))
+
+### PTT pressed / released
+
+```json
+{"event":"pttPressed","pid":12345,"apiPort":4040,"timestamp":1710938400000,"pin":17}
+{"event":"pttReleased","pid":12345,"apiPort":4040,"timestamp":1710938401000,"pin":17}
+```
+
+Sent when the `--gpio-ptt-high` / `--gpio-ptt-low` gate opens or closes.
+
+Fields:
+- `pin`: BCM GPIO number
 
 ### DCS detected
 
@@ -136,7 +150,7 @@ Examples:
 ### Status (every 250ms)
 
 ```json
-{"event":"status","streamName":"dev0","source":"stdin:44100,s16le,2","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400123,"dcsGateEnabled":false,"dcsGateCode":null,"dcs":"073","dcsPolarity":"normal","dcsGate":"open","ctcssGateEnabled":true,"ctcssGateTone":"100.0","ctcss":"100.0","ctcssGate":"open","rmsGateEnabled":true,"rmsGate":"closed","rmsDb":-15.3,"outputDb":-100.0,"gate":"closed","gateReason":"silence","gateSeconds":1.002,"audioDetected":false,"audioDetectedSeconds":1.002,"audioReason":[],"inputBytesPerSecond":176400,"inputBufferSizeBytes":44100,"silenceThresholdDb":-50.0,"gainDb":0.0,"autoGain":false,"autoGainDb":0.0,"voiceFilter":false,"deemphasis":true,"deemphasisTau":75.0,"pipeOutputs":[{"index":0,"name":"Shack speaker","command":"aplay -D pulse","mode":"wav","enabled":true,"running":true},{"index":1,"name":null,"command":"ffplay -autoexit -nodisp -i -","mode":"wav","enabled":false,"running":false}]}
+{"event":"status","streamName":"dev0","source":"stdin:44100,s16le,2","recordingEnabled":true,"recordingsPath":"/home/user/recordings","pid":12345,"apiPort":4040,"timestamp":1710938400123,"pttGateEnabled":false,"pttGatePin":null,"pttGate":"open","dcsGateEnabled":false,"dcsGateCode":null,"dcs":"073","dcsPolarity":"normal","dcsGate":"open","ctcssGateEnabled":true,"ctcssGateTone":"100.0","ctcss":"100.0","ctcssGate":"open","rmsGateEnabled":true,"rmsGate":"closed","rmsDb":-15.3,"outputDb":-100.0,"gate":"closed","gateReason":"silence","gateSeconds":1.002,"audioDetected":false,"audioDetectedSeconds":1.002,"audioReason":[],"inputBytesPerSecond":176400,"inputBufferSizeBytes":44100,"silenceThresholdDb":-50.0,"gainDb":0.0,"autoGain":false,"autoGainDb":0.0,"voiceFilter":false,"deemphasis":true,"deemphasisTau":75.0,"pipeOutputs":[{"index":0,"name":"Shack speaker","command":"aplay -D pulse","mode":"wav","enabled":true,"running":true},{"index":1,"name":null,"command":"ffplay -autoexit -nodisp -i -","mode":"wav","enabled":false,"running":false}]}
 ```
 
 Sent every 250 milliseconds while the recorder is running.
@@ -149,6 +163,9 @@ Fields:
 - `recordingsPath`: absolute path to the recordings directory, or `null` if not recording to disk
 - `pid`: process ID of the radio-pipe instance
 - `apiPort`: WebSocket server port
+- `pttGateEnabled`: `true` when a GPIO PTT gate is configured (`--gpio-ptt-high` or `--gpio-ptt-low`)
+- `pttGatePin`: BCM GPIO number of the PTT pin, or `null` when there is no PTT gate
+- `pttGate`: `open` or `closed` (always `open` when there is no PTT gate)
 - `dcsGateEnabled`: `true` when a DCS gate is configured (`--dcs` or `setDCSGate`)
 - `dcsGateCode`: configured DCS gate code (octal, e.g. `"023"`), or `null` when the DCS gate is disabled
 - `dcs`: currently detected DCS code, or `null` if none is currently detected. This can be populated even when the DCS gate is disabled.
@@ -163,11 +180,11 @@ Fields:
 - `rmsDb`: current RMS level in decibels (dB)
 - `outputDb`: RMS level after all gates and post-gate gain (`--gain` / `--auto-gain`) on passing audio; otherwise `-100.0`
 - `gate`: overall gate state (open only if all gates open)
-- `gateReason`: blocker for overall gate (`dcs`, `ctcss`, `silence`, or `none` when open); precedence is `dcs -> ctcss -> silence`
+- `gateReason`: blocker for overall gate (`ptt`, `dcs`, `ctcss`, `silence`, or `none` when open); precedence is `ptt -> dcs -> ctcss -> silence`
 - `gateSeconds`: seconds since the overall gate entered its current state
 - `audioDetected`: `true` when current audio frames pass all gate conditions
 - `audioDetectedSeconds`: seconds since `audioDetected` last changed
-- `audioReason`: array of open-audio reasons. When the overall gate is open this contains `"dcs"`, `"ctcss"`, and `"rms"`; when the overall gate is closed this is an empty array
+- `audioReason`: array of open-audio reasons. When the overall gate is open this contains `"rms"`, plus `"ptt"`, `"dcs"`, and `"ctcss"` for each of those gates that is configured; when the overall gate is closed this is an empty array
 - `inputBytesPerSecond`: measured throughput of the raw input source in bytes per second, sampled before any de-jitter buffering, gating, gain, or silence padding
 - `silenceThresholdDb`: current RMS silence threshold in dB (`--threshold`, or `setSilenceThreshold`); `-200.0` means the RMS gate is disabled
 - `gainDb`: current fixed post-gate gain in dB (`--gain`, or `setGain`)

@@ -47,6 +47,7 @@
     background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 10px;
     padding: 14px 16px; display: flex; gap: 14px; align-items: center;
   }
+  .gate[hidden] { display: none; }
   .gate.overall { border-width: 2px; }
   .led {
     flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
@@ -187,6 +188,14 @@
       <div class="led"></div>
       <div>
         <div class="label">Gate</div>
+        <div class="state">&mdash;</div>
+        <div class="detail"></div>
+      </div>
+    </div>
+    <div class="gate unknown" id="gate-ptt" hidden>
+      <div class="led"></div>
+      <div>
+        <div class="label">PTT</div>
         <div class="state">&mdash;</div>
         <div class="detail"></div>
       </div>
@@ -624,6 +633,8 @@
       : 'blocked by ' + (s.gateReason || '?') + ' \u00b7 ' + fmtSeconds(s.gateSeconds);
     setGate('gate-overall', s.gate, s.gate || '\u2014', gateDetail);
 
+    document.getElementById('gate-ptt').hidden = !s.pttGateEnabled;
+    setGate('gate-ptt', s.pttGate, s.pttGate || '\u2014', 'GPIO ' + s.pttGatePin);
     toneGate('gate-dcs', s.dcsGateEnabled, s.dcsGate, s.dcs, s.dcsPolarity);
     toneGate('gate-ctcss', s.ctcssGateEnabled, s.ctcssGate, s.ctcss ? s.ctcss + ' Hz' : null);
     if (s.rmsGateEnabled === false) {

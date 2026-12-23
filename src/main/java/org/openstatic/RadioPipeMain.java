@@ -9,6 +9,7 @@ import javax.sound.sampled.Mixer;
 import javax.sound.sampled.SourceDataLine;
 import javax.sound.sampled.TargetDataLine;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.URL;
@@ -155,6 +156,14 @@ public class RadioPipeMain
             .desc("Optional CTCSS tone gate in Hz (example: 100.0); clips only while matching tone is present").build());
         options.addOption(Option.builder().longOpt("gate-hold").hasArg().argName("SECONDS")
             .desc("Hold DCS/CTCSS gates open for this many seconds after detection drops (default 0)").build());
+        options.addOption(Option.builder().longOpt("gpio-ptt-high").hasArg().argName("PIN")
+            .desc("Raspberry Pi PTT gate: only pass audio while this BCM GPIO pin reads high").build());
+        options.addOption(Option.builder().longOpt("gpio-ptt-low").hasArg().argName("PIN")
+            .desc("Raspberry Pi PTT gate: only pass audio while this BCM GPIO pin reads low").build());
+        options.addOption(Option.builder().longOpt("gpio-cos-high").hasArg().argName("PIN")
+            .desc("Raspberry Pi COS output: drive this BCM GPIO pin high while all gates are open, low otherwise").build());
+        options.addOption(Option.builder().longOpt("gpio-cos-low").hasArg().argName("PIN")
+            .desc("Raspberry Pi COS output: drive this BCM GPIO pin low while all gates are open, high otherwise").build());
         options.addOption(Option.builder("g").longOpt("gain").hasArg().argName("DB")
             .desc("Apply fixed post-gate gain in dB before recording/stdout (range -60 to +60, default 0)").build());
         options.addOption(Option.builder("v").longOpt("voice-filter")
@@ -328,6 +337,13 @@ public class RadioPipeMain
             String streamNameOverride = cmd.getOptionValue("n");
             Integer dcsCode = cmd.hasOption("dcs") ? parseDcsCode(cmd.getOptionValue("dcs")) : null;
             Double ctcssToneHz = cmd.hasOption("ctcss") ? parseCtcssTone(cmd.getOptionValue("ctcss")) : null;
+            boolean pttActiveHigh = cmd.hasOption("gpio-ptt-high");
+            boolean cosActiveHigh = cmd.hasOption("gpio-cos-high");
+            Integer pttPin = parseGpioPin(cmd, "gpio-ptt-high", "gpio-ptt-low");
+            Integer cosPin = parseGpioPin(cmd, "gpio-cos-high", "gpio-cos-low");
+            if (pttPin != null && pttPin.equals(cosPin)) {
+                throw new ParseException("PTT and COS cannot share GPIO " + pttPin);
+            }
             String apiWebSocketBinding = cmd.getOptionValue("api-websocket");
             long inputDejitterMs;
             try {
@@ -644,9 +660,25 @@ public class RadioPipeMain
                     handleWebSocketCommand(commandRecorder, commandApiWebSocketServer, command, payload, commandDeemphasisTau);
                 });
             }
+            if (pttPin != null) {
+                recorder.setPttPin(GpioPin.openInput(pttPin, pttActiveHigh));
+                System.err.println("startup: PTT gate on GPIO " + pttPin + " (open while " + (pttActiveHigh ? "high" : "low") + ")");
+            }
+            final GpioPin shutdownCosPin = (cosPin != null) ? GpioPin.openOutput(cosPin, cosActiveHigh) : null;
+            if (shutdownCosPin != null) {
+                recorder.setCosPin(shutdownCosPin);
+                System.err.println("startup: COS output on GPIO " + cosPin + " (" + (cosActiveHigh ? "high" : "low") + " while all gates are open)");
+            }
             final ApiWebSocketServer shutdownApiWebSocketServer = apiWebSocketServer;
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 recorder.stop();
+                if (shutdownCosPin != null) {
+                    try {
+                        shutdownCosPin.close();
+                    } catch (IOException e) {
+                        System.err.println("COS pin GPIO " + shutdownCosPin.getPin() + " could not be released: " + e);
+                    }
+                }
                 if (shutdownApiWebSocketServer != null) {
                     shutdownApiWebSocketServer.shutdownQuietly();
                 }
@@ -763,6 +795,31 @@ public class RadioPipeMain
         }
 
         return new InetSocketAddress(host, port);
+    }
+
+    /** The BCM pin given to one of a high/low pair of options, or null when neither is used. */
+    private static Integer parseGpioPin(CommandLine cmd, String highOption, String lowOption) throws ParseException
+    {
+        if (!cmd.hasOption(highOption) && !cmd.hasOption(lowOption)) {
+            return null;
+        }
+        if (cmd.hasOption(highOption) && cmd.hasOption(lowOption)) {
+            throw new ParseException("--" + highOption + " and --" + lowOption + " are mutually exclusive");
+        }
+        String option = cmd.hasOption(highOption) ? highOption : lowOption;
+        String[] values = cmd.getOptionValues(option);
+        if (values.length > 1) {
+            throw new ParseException("--" + option + " can only be given once");
+        }
+        try {
+            int pin = Integer.parseInt(values[0].trim());
+            if (pin >= 0 && pin <= GpioPin.MAX_PIN) {
+                return pin;
+            }
+        } catch (NumberFormatException nfe) {
+            // Reported below.
+        }
+        throw new ParseException(option + " must be a BCM GPIO number between 0 and " + GpioPin.MAX_PIN + " (example: 17)");
     }
 
     private static int parseDcsCode(String dcsValue) throws ParseException

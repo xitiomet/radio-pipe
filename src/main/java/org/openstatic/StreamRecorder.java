@@ -90,6 +90,12 @@ public class StreamRecorder {
     private volatile String requiredCtcssLabel;
     private volatile long inputDejitterMillis;
     private volatile double gateHoldSeconds;
+    private volatile GpioPin pttPin;
+    private volatile GpioPin cosPin;
+    private boolean pttGateOpen = false;
+    private boolean pttReadFailed = false;
+    private boolean cosActive = false;
+    private boolean cosWriteFailed = false;
     private volatile boolean stdoutEnabled;
     private volatile boolean stdoutRawMode;
     private volatile AudioFormat stdoutRawFormat;
@@ -330,6 +336,16 @@ public class StreamRecorder {
             throw new IllegalArgumentException("gate hold must be >= 0 seconds");
         }
         this.gateHoldSeconds = gateHoldSeconds;
+    }
+
+    /** Adds a gate that only opens while the (already opened) input pin is active; null for no PTT gate. */
+    public void setPttPin(GpioPin pttPin) {
+        this.pttPin = pttPin;
+    }
+
+    /** Drives the (already opened) output pin active while every gate is open; null for no COS output. */
+    public void setCosPin(GpioPin cosPin) {
+        this.cosPin = cosPin;
     }
 
     public void setInputDejitterMillis(long inputDejitterMillis) {
@@ -1265,6 +1281,8 @@ public class StreamRecorder {
                     inputDejitterPrimed = false;
                 }
 
+                boolean pttMatch = pollPttGate();
+
                 if (noAudioData) {
                     if (inputEndOfStream) {
                         break;
@@ -1348,6 +1366,7 @@ public class StreamRecorder {
                         }
                         statusGateOpen = false;
                         statusGateReason = "silence";
+                        updateCosPin(false);
                         if (statusAudioDetected) {
                             statusAudioDetected = false;
                             statusAudioDetectedSinceNanos = idleNowNanos;
@@ -1487,7 +1506,7 @@ public class StreamRecorder {
                     statusRmsGateSinceNanos = nowNanos;
                 }
 
-                String currentGateBlockReason = determineGateBlockReason(dcsMatch, ctcssMatch, rmsGateOpen);
+                String currentGateBlockReason = determineGateBlockReason(pttMatch, dcsMatch, ctcssMatch, rmsGateOpen);
                 boolean currentGateOpen = (currentGateBlockReason == null);
 
                 if (statusGateOpen != currentGateOpen || !sameNullableText(statusGateReason, currentGateBlockReason)) {
@@ -1495,8 +1514,9 @@ public class StreamRecorder {
                 }
                 statusGateOpen = currentGateOpen;
                 statusGateReason = currentGateBlockReason;
+                updateCosPin(currentGateOpen);
 
-                boolean gateAllowsAudio = dcsMatch && ctcssMatch && rmsGateOpen;
+                boolean gateAllowsAudio = currentGateOpen;
                 boolean includeFrameInClip = gateAllowsAudio || activelyRecording;
                 byte[] frameForOutput = currentBuffer;
                 if (includeFrameInClip && !gateAllowsAudio && activelyRecording) {
@@ -1680,9 +1700,56 @@ public class StreamRecorder {
                 throw new IOException("Audio stream read failed: " + inputReadError.getMessage(), inputReadError);
             }
         } finally {
+            updateCosPin(false);
             closeDeviceOutputSession(deviceOutputSession);
             this.activePipeSessions = Collections.emptyList();
             closePipeOutputSessions(pipeSessions);
+        }
+    }
+
+    /** Samples the PTT pin and reports changes; a pin that can't be read keeps the gate closed. */
+    private boolean pollPttGate() {
+        GpioPin pin = this.pttPin;
+        if (pin == null) {
+            return true;
+        }
+        boolean pressed = false;
+        try {
+            pressed = pin.isActive();
+            if (this.pttReadFailed) {
+                this.pttReadFailed = false;
+                log("PTT", ANSI_CYAN, "PTT pin GPIO " + pin.getPin() + " readable again.");
+            }
+        } catch (IOException e) {
+            if (!this.pttReadFailed) {
+                this.pttReadFailed = true;
+                logError("PTT pin GPIO " + pin.getPin() + " read failed, gate held closed: " + e);
+            }
+        }
+        if (pressed != this.pttGateOpen) {
+            this.pttGateOpen = pressed;
+            log("PTT", pressed ? ANSI_GREEN : ANSI_YELLOW,
+                    pressed ? "PTT pressed, gate open." : "PTT released, gate closed.");
+            publishEvent(pressed ? "pttPressed" : "pttReleased", "pin", (Object) pin.getPin());
+        }
+        return pressed;
+    }
+
+    private void updateCosPin(boolean active) {
+        GpioPin pin = this.cosPin;
+        if (pin == null || active == this.cosActive) {
+            return;
+        }
+        try {
+            pin.setActive(active);
+            this.cosActive = active;
+            this.cosWriteFailed = false;
+        } catch (IOException e) {
+            // cosActive is unchanged, so the next chunk tries again.
+            if (!this.cosWriteFailed) {
+                this.cosWriteFailed = true;
+                logError("COS pin GPIO " + pin.getPin() + " write failed, retrying: " + e);
+            }
         }
     }
 
@@ -2902,7 +2969,10 @@ public class StreamRecorder {
         return String.format("%.1f", toneHz);
     }
 
-    private static String determineGateBlockReason(boolean dcsMatch, boolean ctcssMatch, boolean rmsGateOpen) {
+    private static String determineGateBlockReason(boolean pttMatch, boolean dcsMatch, boolean ctcssMatch, boolean rmsGateOpen) {
+        if (!pttMatch) {
+            return "ptt";
+        }
         if (!dcsMatch) {
             return "dcs";
         }
@@ -2981,9 +3051,14 @@ public class StreamRecorder {
         String recordingsPathValue = (baseDir != null) ? baseDir.toAbsolutePath().toString() : null;
         double gateSecondsValue = Double.parseDouble(formatDurationSeconds(gateSinceNanos, nowNanos));
         double audioDetectedSecondsValue = Double.parseDouble(formatDurationSeconds(audioDetectedSinceNanos, nowNanos));
-        List<String> audioReasonValue = new ArrayList<>(3);
+        List<String> audioReasonValue = new ArrayList<>(4);
+        GpioPin currentPttPin = this.pttPin;
+        boolean pttGateEnabled = (currentPttPin != null);
         boolean rmsGateEnabled = this.rmsGate.isEnabled();
         if (gateOpen) {
+            if (pttGateEnabled) {
+                audioReasonValue.add("ptt");
+            }
             if (dcsGateEnabled && dcsGateOpen) {
                 audioReasonValue.add("dcs");
             }
@@ -3001,6 +3076,9 @@ public class StreamRecorder {
                 "recordingsPath", recordingsPathValue,
                 "pid", pidValue,
                 "apiPort", apiPortValue,
+                "pttGateEnabled", pttGateEnabled,
+                "pttGatePin", pttGateEnabled ? currentPttPin.getPin() : null,
+                "pttGate", (!pttGateEnabled || this.pttGateOpen) ? "open" : "closed",
                 "dcsGateEnabled", dcsGateEnabled,
                 "dcsGateCode", (dcsGateEnabled && configuredDcsCode != null) ? formatDcsCode(configuredDcsCode) : null,
                 "dcs", currentDcsLabel,
