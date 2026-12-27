@@ -692,8 +692,8 @@ public class StreamRecorder {
                     processInput(raw);
                 }
             } catch (Exception e) {
-                logError("Connection error: " + e.getMessage());
-                e.printStackTrace(System.err);
+                logError("Connection error: " + ErrorReporter.describe(e));
+                ErrorReporter.printStackTrace(e);
                 if (running) {
                     log("RETRY", ANSI_YELLOW, "Retrying in 5 seconds...");
                     Thread.sleep(5000);
@@ -802,8 +802,8 @@ public class StreamRecorder {
                 if (!running) {
                     break;
                 }
-                logError("Pipe-input command error: " + e.getMessage());
-                e.printStackTrace(System.err);
+                logError("Pipe-input command error: " + ErrorReporter.describe(e));
+                ErrorReporter.printStackTrace(e);
             } finally {
                 this.pipeInputProcess = null;
                 if (process != null) {
@@ -853,7 +853,8 @@ public class StreamRecorder {
                 if (!running) {
                     break;
                 }
-                logError("Input device error: " + e.getMessage());
+                logError("Input device error: " + ErrorReporter.describe(e));
+                ErrorReporter.printStackTrace(e);
             }
             if (!running) {
                 break;
@@ -2819,8 +2820,8 @@ public class StreamRecorder {
         } catch (UnsupportedAudioFileException uafe) {
             logError("Failed to convert chunk for output: " + uafe.getMessage());
         } catch (IOException ioe) {
-            logError("Failed to write chunk: " + ioe.getMessage());
-            ioe.printStackTrace(System.err);
+            logError("Failed to write chunk: " + ErrorReporter.describe(ioe));
+            ErrorReporter.printStackTrace(ioe);
         }
     }
 

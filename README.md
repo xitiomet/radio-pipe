@@ -487,6 +487,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * **Post-gate processing**: `--deemphasis`, `--band-pass`, `--voice-filter`, `--gain`, `--auto-gain`
 * **Naming/automation**: `-n`, `-x`
 * **WebSocket API**: `--api-websocket`
+* **Troubleshooting**: `--debug`
 
 * -u,--url <URL> – stream URL to capture, or the `http(s)://` / `ws(s)://` address of another RadioPipe `--api-websocket` server (mutually exclusive with --stdin)
 * -i,--stdin – read audio from stdin (mutually exclusive with --url)
@@ -541,6 +542,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * -n,--name <STREAM> – override stream name used in output filenames
 * -x,--on-write <PROGRAM> – optional script/program to run each time a WAV is
   written; if {wav} is omitted, the full WAV path is passed as argument 1
+* --debug – include Java stack traces when errors are reported; without it, each error is a single line
 * -?,--help – display help and exit
 
 Exactly one input source is required: `--url`, `--stdin`, `--pipe-input`, or `--input-dev`.

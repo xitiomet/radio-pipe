@@ -27,12 +27,15 @@ public class RadioPipeMain
 
     public static void main(String[] args)
     {
+        ErrorReporter.installUncaughtHandler();
         CommandLine cmd = null;
         ApiWebSocketServer apiWebSocketServer = null;
         Options options = new Options();
         CommandLineParser parser = new DefaultParser();
 
         options.addOption(new Option("?", "help", false, "Shows help"));
+        options.addOption(Option.builder().longOpt("debug")
+            .desc("Include Java stack traces when errors are reported").build());
         options.addOption(Option.builder("u").longOpt("url").hasArg().argName("URL")
             .desc("Shoutcast/Icecast stream URL to record, or the http/ws address of another radio-pipe --api-websocket server (use exactly one of --url, --stdin, --pipe-input, or --input-dev)").build());
         options.addOption(Option.builder("i").longOpt("stdin")
@@ -183,6 +186,7 @@ public class RadioPipeMain
 
         try {
             cmd = parser.parse(options, args);
+            ErrorReporter.setDebug(cmd.hasOption("debug"));
 
             if (cmd.hasOption("?")) {
                 showHelp(options);
@@ -731,8 +735,7 @@ public class RadioPipeMain
             System.err.println("error parsing command line: " + e.getMessage());
             showHelp(options);
         } catch (Exception e) {
-            System.err.println("fatal: " + e);
-            e.printStackTrace(System.err);
+            ErrorReporter.reportFatal("fatal", e);
         } finally {
             if (apiWebSocketServer != null) {
                 apiWebSocketServer.shutdownQuietly();
