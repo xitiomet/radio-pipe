@@ -96,7 +96,7 @@ public class RadioPipeMain
         options.addOption(Option.builder().longOpt("pipe-output-raw")
             .desc("Write gated audio to --pipe-output commands as raw PCM bytes instead of WAV clips").build());
         options.addOption(Option.builder().longOpt("pipe-output-rate").hasArg().argName("HZ")
-            .desc("Raw pipe output sample rate in Hz (default matches --sample-rate; applies to following --pipe-output entries)").build());
+            .desc("Raw pipe output sample rate in Hz (default matches --sample-rate, or the source when --url is another radio-pipe; applies to following --pipe-output entries)").build());
         options.addOption(Option.builder().longOpt("pipe-output-channels").hasArg().argName("N")
             .desc("Raw pipe output channel count (default matches --channels; applies to following --pipe-output entries)").build());
         options.addOption(Option.builder().longOpt("pipe-output-bits").hasArg().argName("BITS")
@@ -116,7 +116,7 @@ public class RadioPipeMain
         options.addOption(Option.builder().longOpt("stdout-pad-delay").hasArg().argName("MS")
             .desc("Delay in milliseconds before stdout pad starts emitting silence (default 500)").build());
         options.addOption(Option.builder().longOpt("stdout-rate").hasArg().argName("HZ")
-            .desc("Raw stdout sample rate in Hz (default matches --sample-rate)").build());
+            .desc("Raw stdout sample rate in Hz (default matches --sample-rate, or the source when --url is another radio-pipe)").build());
         options.addOption(Option.builder().longOpt("stdout-channels").hasArg().argName("N")
             .desc("Raw stdout channel count (default matches --channels)").build());
         options.addOption(Option.builder().longOpt("stdout-bits").hasArg().argName("BITS")
@@ -508,6 +508,7 @@ public class RadioPipeMain
                 pipeOutputTargets = parsePipeOutputTargetsInOrder(
                         args,
                         defaultSampleRate,
+                        !cmd.hasOption("sample-rate"),
                         defaultChannels,
                         defaultBitDepth,
                         defaultBigEndian,
@@ -659,6 +660,10 @@ public class RadioPipeMain
                         onWriteProgram,
                         streamNameOverride);
                 recorder.setRadioPipeSource(radioPipeUrl);
+                boolean defaultRate = !cmd.hasOption("sample-rate");
+                recorder.setLiveOutputsFollowRadioPipeRate(
+                        defaultRate && !cmd.hasOption("stdout-rate"),
+                        defaultRate && !cmd.hasOption("recording-sample-rate"));
             }
 
             if (dcsCode != null) {
@@ -1222,6 +1227,7 @@ public class RadioPipeMain
 
     private static List<StreamRecorder.PipeOutputTarget> parsePipeOutputTargetsInOrder(String[] args,
                                                                                        float defaultSampleRate,
+                                                                                       boolean defaultFollowsRadioPipeRate,
                                                                                        int defaultChannels,
                                                                                        int defaultBitDepth,
                                                                                        boolean defaultBigEndian,
@@ -1230,6 +1236,7 @@ public class RadioPipeMain
                                                                                        long defaultPadDelayMillis) throws ParseException {
         List<StreamRecorder.PipeOutputTarget> targets = new ArrayList<>();
         float currentRate = defaultSampleRate;
+        boolean currentFollowsRadioPipeRate = defaultFollowsRadioPipeRate;
         int currentChannels = defaultChannels;
         int currentBits = defaultBitDepth;
         boolean currentBigEndian = defaultBigEndian;
@@ -1270,7 +1277,8 @@ public class RadioPipeMain
                             currentUnsigned,
                             currentPad,
                             currentPadDelayMillis);
-                    targets.add(target.withName(pendingName).withEnabled(!pendingDisabled));
+                    targets.add(target.withName(pendingName).withEnabled(!pendingDisabled)
+                            .withRadioPipeRate(currentFollowsRadioPipeRate));
                     pendingName = null;
                     pendingDisabled = false;
                     break;
@@ -1327,6 +1335,7 @@ public class RadioPipeMain
                     if (currentRate <= 0.0f) {
                         throw new ParseException("pipe-output-rate must be > 0");
                     }
+                    currentFollowsRadioPipeRate = false;
                     currentRaw = true;
                     break;
                 }

@@ -249,6 +249,8 @@ $ ./radio-pipe -u wss://example.com/radio/ -o ./recordings -r 44100
 
 * RadioPipe recognises the other instance by its `Server: radio-pipe` HTTP header, then switches to its WebSocket API for the audio and stream name.
 * You receive the remote's **output** stage: after its gates, filters and gain, with silence while its gate is closed. Audio is mono at the remote's input sample rate (about 706 kbps at 44.1 kHz). Local gates, filters and gain are then applied on top.
+* Without `-r`, live outputs (`--output-dev`, `--stdout-raw` and `--pipe-output-raw`) use the remote's sample rate instead of 8000 Hz. Recordings and WAV clips still default to 8000 Hz. `-r` sets the rate for everything; `--stdout-rate`, `--pipe-output-rate` and `--recording-sample-rate` (which also applies to `--output-dev`) override individual outputs.
+* Raw stdout and pipe outputs keep the rate of the first connection, even if the remote's rate changes later. If the receiving command expects a fixed rate, such as `aplay -r 8000`, set `--stdout-rate` or `--pipe-output-rate` to match.
 * The stream name comes from the remote and is used for filenames and WAV titles, unless `--name` is given.
 * Use a `ws://` or `wss://` URL when the remote is behind a reverse proxy that replaces the `Server` header (nginx does this by default). This skips the header check and connects straight to the WebSocket.
 * If the remote uses `--voice-filter`, sub-audible DCS/CTCSS is filtered out before the audio reaches you, so set `--dcs`/`--ctcss` on the remote instead of locally.
@@ -497,7 +499,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * --stdout-raw – write gated audio to stdout as raw PCM bytes
 * --stdout-pad – when stdout raw mode is enabled, output a continuous gapless stream (gated audio + silence padding); no halt at startup or mid-stream stall
 * --stdout-pad-delay <MS> – depth of the output delay buffer in ms; audio is delayed by this amount so the output stream is always continuous (default `500`)
-* --stdout-rate <HZ> – raw stdout sample rate (default matches --sample-rate)
+* --stdout-rate <HZ> – raw stdout sample rate (default matches --sample-rate, or the source when --url is another RadioPipe)
 * --stdout-channels <N> – raw stdout channels (default matches --channels)
 * --stdout-bits <BITS> – raw stdout bit depth (default matches --bitrate)
 * --stdout-endian <ORDER> – raw stdout byte order: `little` or `big` (default matches --endian)

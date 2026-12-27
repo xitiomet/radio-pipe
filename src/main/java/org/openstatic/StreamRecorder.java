@@ -126,6 +126,12 @@ public class StreamRecorder {
     private double bandPassLowHz;
     private double bandPassHighHz;
     private volatile boolean radioPipeSource;
+    private volatile boolean stdoutFollowsRadioPipeRate;
+    private volatile boolean deviceFollowsRadioPipeRate;
+    // Rate of the connected radio-pipe host, or 0 while the source is anything else.
+    private float radioPipeSampleRate;
+    // First radio-pipe rate seen. Raw consumers cannot be told about a rate change, so theirs never moves.
+    private float radioPipeRawOutputRate;
     private volatile String inputDeviceSelector;
     private volatile AudioFormat inputDeviceCaptureFormat;
     private volatile ApiWebSocketServer apiWebSocketServer;
@@ -286,6 +292,10 @@ public class StreamRecorder {
         this.deemphasisEnabled = false;
         this.deemphasisTau = DeemphasisFilter.TAU_75_US;
         this.radioPipeSource = false;
+        this.stdoutFollowsRadioPipeRate = false;
+        this.deviceFollowsRadioPipeRate = false;
+        this.radioPipeSampleRate = 0.0f;
+        this.radioPipeRawOutputRate = 0.0f;
         this.inputDeviceSelector = null;
         this.inputDeviceCaptureFormat = null;
         this.apiWebSocketServer = null;
@@ -421,6 +431,42 @@ public class StreamRecorder {
         this.radioPipeSource = radioPipeSource;
     }
 
+    /**
+     * Makes raw stdout and/or the output device use the sample rate of a radio-pipe source instead of
+     * their configured one. Has no effect on other sources; see
+     * {@link PipeOutputTarget#withRadioPipeRate(boolean)} for raw pipe outputs.
+     */
+    public void setLiveOutputsFollowRadioPipeRate(boolean stdout, boolean device) {
+        this.stdoutFollowsRadioPipeRate = stdout;
+        this.deviceFollowsRadioPipeRate = device;
+    }
+
+    private static AudioFormat withSampleRate(AudioFormat format, float sampleRate) {
+        if (format == null || sampleRate <= 0.0f) {
+            return format;
+        }
+        return new AudioFormat(format.getEncoding(), sampleRate, format.getSampleSizeInBits(),
+                format.getChannels(), format.getFrameSize(), sampleRate, format.isBigEndian());
+    }
+
+    private AudioFormat stdoutRawTargetFormat() {
+        return this.stdoutFollowsRadioPipeRate
+                ? withSampleRate(this.stdoutRawFormat, this.radioPipeRawOutputRate)
+                : this.stdoutRawFormat;
+    }
+
+    private AudioFormat pipeRawTargetFormat(PipeOutputTarget target) {
+        return target.followsRadioPipeRate
+                ? withSampleRate(target.rawFormat, this.radioPipeRawOutputRate)
+                : target.rawFormat;
+    }
+
+    private AudioFormat devicePreferredFormat(AudioFormat clipOutputFormat) {
+        return this.deviceFollowsRadioPipeRate
+                ? withSampleRate(clipOutputFormat, this.radioPipeSampleRate)
+                : clipOutputFormat;
+    }
+
     public void setPipeOutputs(String[] pipeCommands) {
         List<PipeOutputTarget> targets = new ArrayList<>();
         if (pipeCommands != null) {
@@ -462,13 +508,13 @@ public class StreamRecorder {
         for (PipeOutputTarget existing : this.pipeOutputTargets) {
             if (!rawMode) {
                 remappedTargets.add(new PipeOutputTarget(existing.command, existing.name, existing.enabled,
-                        false, null, false, 0L));
+                        false, null, false, 0L, false));
             } else {
                 if (rawFormat == null) {
                     throw new IllegalArgumentException("pipe raw mode requires a format");
                 }
                 remappedTargets.add(new PipeOutputTarget(existing.command, existing.name, existing.enabled,
-                        true, rawFormat, padMode, padDelayMillis));
+                        true, rawFormat, padMode, padDelayMillis, false));
             }
         }
         this.pipeOutputTargets.clear();
@@ -667,8 +713,13 @@ public class StreamRecorder {
             }
             log("STREAM", ANSI_CYAN,
                     "Connected: name=" + streamLabel + ", type=radio-pipe, format=" + describeAudioFormat(format));
+            this.radioPipeSampleRate = format.getSampleRate();
+            if (this.radioPipeRawOutputRate <= 0.0f) {
+                this.radioPipeRawOutputRate = this.radioPipeSampleRate;
+            }
             processRawInput(client.audioStream(), format);
         } finally {
+            this.radioPipeSampleRate = 0.0f;
             client.close();
         }
         if (running) {
@@ -1027,7 +1078,7 @@ public class StreamRecorder {
             logDcsConfiguration();
             logCtcssConfiguration();
             logStdoutConfiguration(activeOutputFormat);
-            logDeviceConfiguration(activeOutputFormat);
+            logDeviceConfiguration(devicePreferredFormat(activeOutputFormat));
             logPipeConfiguration(activeOutputFormat);
             logDeemphasisConfiguration();
             logBandPassConfiguration();
@@ -1834,7 +1885,7 @@ public class StreamRecorder {
         }
 
         if (this.stdoutRawMode) {
-            AudioFormat targetFormat = (this.stdoutRawFormat == null) ? activeFormat : this.stdoutRawFormat;
+            AudioFormat targetFormat = (this.stdoutRawFormat == null) ? activeFormat : stdoutRawTargetFormat();
             log("STDOUT", ANSI_CYAN,
                     "stdout output enabled (raw PCM): " + describeAudioFormat(targetFormat));
             if (this.stdoutPadMode) {
@@ -1880,7 +1931,7 @@ public class StreamRecorder {
             if (target.rawMode) {
                 log("PIPE", ANSI_CYAN,
                         "pipe output configured (raw PCM): " + target.describe()
-                                + " | " + describeAudioFormat(target.rawFormat) + startState);
+                                + " | " + describeAudioFormat(pipeRawTargetFormat(target)) + startState);
                 if (target.padMode) {
                     log("PIPE", ANSI_CYAN,
                             "pipe pad enabled for command: " + target.command
@@ -2053,7 +2104,7 @@ public class StreamRecorder {
             return;
         }
 
-        AudioFormat targetFormat = (this.stdoutRawFormat == null) ? sourceFormat : this.stdoutRawFormat;
+        AudioFormat targetFormat = (this.stdoutRawFormat == null) ? sourceFormat : stdoutRawTargetFormat();
 
         if (audioFormatsEquivalent(sourceFormat, targetFormat)) {
             synchronized (System.out) {
@@ -2334,7 +2385,7 @@ public class StreamRecorder {
             return;
         }
 
-        AudioFormat targetFormat = (session.target.rawFormat == null) ? sourceFormat : session.target.rawFormat;
+        AudioFormat targetFormat = (session.target.rawFormat == null) ? sourceFormat : pipeRawTargetFormat(session.target);
 
         if (audioFormatsEquivalent(sourceFormat, targetFormat)) {
             writePipeBytes(session, audioData, 0, len, "raw PCM");
@@ -2486,17 +2537,22 @@ public class StreamRecorder {
         return Arrays.asList("/bin/sh", "-c", command);
     }
 
-    private DeviceOutputSession openDeviceOutputSession(AudioFormat sourceFormat, AudioFormat preferredFormat) throws IOException {
+    private DeviceOutputSession openDeviceOutputSession(AudioFormat sourceFormat, AudioFormat clipOutputFormat) throws IOException {
         String selector = this.deviceOutputSelector;
         Mixer.Info mixerInfo = resolveOutputMixerInfo(selector);
         Mixer mixer = AudioSystem.getMixer(mixerInfo);
 
-        AudioFormat lineFormat = preferredFormat;
-        if (!isMixerSourceLineSupported(mixer, lineFormat) && isMixerSourceLineSupported(mixer, sourceFormat)) {
-            lineFormat = sourceFormat;
-            log("DEV", ANSI_YELLOW,
-                    "device does not support preferred format; using "
-                            + describeAudioFormat(sourceFormat));
+        AudioFormat lineFormat = devicePreferredFormat(clipOutputFormat);
+        if (!isMixerSourceLineSupported(mixer, lineFormat)) {
+            for (AudioFormat fallback : List.of(sourceFormat, clipOutputFormat)) {
+                if (isMixerSourceLineSupported(mixer, fallback)) {
+                    lineFormat = fallback;
+                    log("DEV", ANSI_YELLOW,
+                            "device does not support preferred format; using "
+                                    + describeAudioFormat(fallback));
+                    break;
+                }
+            }
         }
 
         DataLine.Info lineInfo = new DataLine.Info(SourceDataLine.class, lineFormat);
@@ -3459,6 +3515,7 @@ public class StreamRecorder {
         private final AudioFormat rawFormat;
         private final boolean padMode;
         private final long padDelayMillis;
+        private final boolean followsRadioPipeRate;
         // Initial state when configuring; on the recorder's own copy it is the live, runtime-toggled state.
         private volatile boolean enabled;
 
@@ -3468,7 +3525,8 @@ public class StreamRecorder {
                                  boolean rawMode,
                                  AudioFormat rawFormat,
                                  boolean padMode,
-                                 long padDelayMillis) {
+                                 long padDelayMillis,
+                                 boolean followsRadioPipeRate) {
             this.command = command;
             this.name = isBlank(name) ? null : name.trim();
             this.enabled = enabled;
@@ -3476,10 +3534,11 @@ public class StreamRecorder {
             this.rawFormat = rawFormat;
             this.padMode = rawMode && padMode;
             this.padDelayMillis = Math.max(0L, padDelayMillis);
+            this.followsRadioPipeRate = rawMode && followsRadioPipeRate;
         }
 
         public static PipeOutputTarget wav(String command) {
-            return new PipeOutputTarget(command, null, true, false, null, false, 0L);
+            return new PipeOutputTarget(command, null, true, false, null, false, 0L, false);
         }
 
         public static PipeOutputTarget raw(String command,
@@ -3489,17 +3548,24 @@ public class StreamRecorder {
             if (rawFormat == null) {
                 throw new IllegalArgumentException("pipe raw mode requires a format");
             }
-            return new PipeOutputTarget(command, null, true, true, rawFormat, padMode, padDelayMillis);
+            return new PipeOutputTarget(command, null, true, true, rawFormat, padMode, padDelayMillis, false);
         }
 
         /** Returns a copy with a display name (blank clears it, falling back to the command). */
         public PipeOutputTarget withName(String displayName) {
-            return new PipeOutputTarget(command, displayName, enabled, rawMode, rawFormat, padMode, padDelayMillis);
+            return new PipeOutputTarget(command, displayName, enabled, rawMode, rawFormat, padMode, padDelayMillis,
+                    followsRadioPipeRate);
         }
 
         /** Returns a copy that starts enabled or disabled. */
         public PipeOutputTarget withEnabled(boolean startEnabled) {
-            return new PipeOutputTarget(command, name, startEnabled, rawMode, rawFormat, padMode, padDelayMillis);
+            return new PipeOutputTarget(command, name, startEnabled, rawMode, rawFormat, padMode, padDelayMillis,
+                    followsRadioPipeRate);
+        }
+
+        /** Returns a copy that, in raw mode, uses the sample rate of a radio-pipe source over its configured one. */
+        public PipeOutputTarget withRadioPipeRate(boolean follow) {
+            return new PipeOutputTarget(command, name, enabled, rawMode, rawFormat, padMode, padDelayMillis, follow);
         }
 
         public String getCommand() {
@@ -3524,7 +3590,8 @@ public class StreamRecorder {
             if (rawMode && rawFormat == null) {
                 throw new IllegalArgumentException("pipe raw mode requires a format");
             }
-            return new PipeOutputTarget(normalizedCommand, name, enabled, rawMode, rawFormat, padMode, padDelayMillis);
+            return new PipeOutputTarget(normalizedCommand, name, enabled, rawMode, rawFormat, padMode, padDelayMillis,
+                    followsRadioPipeRate);
         }
     }
 
