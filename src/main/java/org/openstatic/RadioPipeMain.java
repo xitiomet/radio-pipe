@@ -64,7 +64,7 @@ public class RadioPipeMain
         options.addOption(Option.builder().longOpt("stdin-unsigned")
             .desc("Raw stdin samples are unsigned PCM (default signed PCM)").build());
         options.addOption(Option.builder().longOpt("input-dev").hasArg().argName("DEVICE")
-            .desc("Read audio from a hardware input device (index from --input-devs or mixer name; use exactly one of --url, --stdin, --pipe-input, or --input-dev)").build());
+            .desc("Read audio from a hardware input device (index from --input-devs, mixer name, or ALSA PCM name on Linux; use exactly one of --url, --stdin, --pipe-input, or --input-dev)").build());
         options.addOption(Option.builder().longOpt("input-devs")
             .desc("List available hardware input devices and exit").build());
         options.addOption(Option.builder().longOpt("input-dev-sample-rate").hasArg().argName("HZ")
@@ -84,7 +84,7 @@ public class RadioPipeMain
         options.addOption(Option.builder().longOpt("stdout")
             .desc("Write gated clips to stdout (WAV clip stream by default)").build());
         options.addOption(Option.builder().longOpt("output-dev").hasArg().argName("DEVICE")
-            .desc("Play gated audio to a hardware output device (index from --output-devs or mixer name)").build());
+            .desc("Play gated audio to a hardware output device (index from --output-devs, mixer name, or ALSA PCM name on Linux)").build());
         options.addOption(Option.builder().longOpt("output-devs")
             .desc("List available hardware output devices and exit").build());
         options.addOption(Option.builder().longOpt("pipe-output").hasArg().argName("COMMAND")
@@ -777,8 +777,40 @@ public class RadioPipeMain
         }
     }
 
-    private static void listAudioOutputDevices()
+    private static void listAlsaDevices(AlsaDevice.Direction direction) throws IOException
     {
+        List<AlsaDevice> devices = AlsaDevice.list(direction);
+        for (int i = 0; i < devices.size(); i++) {
+            System.out.println(i + ": " + devices.get(i).getName());
+            System.out.println("    description: " + devices.get(i).getDescription());
+        }
+
+        if (devices.isEmpty()) {
+            System.out.println("No hardware audio " + direction.label + " devices were detected by "
+                    + direction.tool + ". If you have one, check that your user is in the \"audio\" group.");
+        } else {
+            System.out.println();
+            System.out.println("Use --" + direction.label + "-dev <index> or --" + direction.label
+                    + "-dev <name-substring> to select a device.");
+        }
+        System.out.println("ALSA names also work, such as --" + direction.label + "-dev default (see "
+                + direction.tool + " -L).");
+    }
+
+    private static void printAlsaToolHint(AlsaDevice.Direction direction)
+    {
+        if (AlsaDevice.isLinux() && !AlsaDevice.isOnPath(direction.tool)) {
+            System.out.println("Install " + direction.tool + " (package alsa-utils) to use ALSA devices.");
+        }
+    }
+
+    private static void listAudioOutputDevices() throws IOException
+    {
+        if (AlsaDevice.isBackendFor(AlsaDevice.Direction.PLAYBACK)) {
+            listAlsaDevices(AlsaDevice.Direction.PLAYBACK);
+            return;
+        }
+
         Mixer.Info[] mixerInfos = AudioSystem.getMixerInfo();
         int listed = 0;
         for (int i = 0; i < mixerInfos.length; i++) {
@@ -804,6 +836,7 @@ public class RadioPipeMain
 
         if (listed == 0) {
             System.out.println("No hardware audio output devices were detected by Java Sound.");
+            printAlsaToolHint(AlsaDevice.Direction.PLAYBACK);
             return;
         }
 
@@ -811,8 +844,13 @@ public class RadioPipeMain
         System.out.println("Use --output-dev <index> or --output-dev <name-substring> to select a device.");
     }
 
-    private static void listAudioInputDevices()
+    private static void listAudioInputDevices() throws IOException
     {
+        if (AlsaDevice.isBackendFor(AlsaDevice.Direction.CAPTURE)) {
+            listAlsaDevices(AlsaDevice.Direction.CAPTURE);
+            return;
+        }
+
         Mixer.Info[] mixerInfos = AudioSystem.getMixerInfo();
         int listed = 0;
         for (int i = 0; i < mixerInfos.length; i++) {
@@ -838,6 +876,7 @@ public class RadioPipeMain
 
         if (listed == 0) {
             System.out.println("No hardware audio input devices were detected by Java Sound.");
+            printAlsaToolHint(AlsaDevice.Direction.CAPTURE);
             return;
         }
 

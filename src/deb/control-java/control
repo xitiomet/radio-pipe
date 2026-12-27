@@ -6,3 +6,4 @@ Architecture: all
 Description: A Ham Radio Utility for audio streaming and more.
 Maintainer: openstatic.org <support@openstatic.org>
 Depends: default-jre
+Recommends: alsa-utils

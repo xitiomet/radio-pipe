@@ -868,17 +868,8 @@ public class StreamRecorder {
         }
     }
 
-    private void captureFromInputDevice(String selector) throws Exception {
-        // Re-resolved on every attempt: after a USB re-plug the device may come back under a new index/card.
-        Mixer.Info mixerInfo = resolveInputMixerInfo(selector);
-        Mixer mixer = AudioSystem.getMixer(mixerInfo);
-
-        if (this.streamNameOverride == null) {
-            this.streamTitle = normalizeStreamTitle(mixerInfo.getName());
-            this.streamLabel = sanitizeStreamName(this.streamTitle);
-        }
-
-        AudioFormat captureFormat = (this.inputDeviceCaptureFormat != null)
+    private AudioFormat preferredCaptureFormat() {
+        return (this.inputDeviceCaptureFormat != null)
                 ? this.inputDeviceCaptureFormat
                 : new AudioFormat(
                         AudioFormat.Encoding.PCM_SIGNED,
@@ -888,6 +879,62 @@ public class StreamRecorder {
                         this.outputChannels * (this.outputBitDepth / 8),
                         this.outputSampleRate,
                         this.outputBigEndian);
+    }
+
+    private void nameStreamAfterDevice(String deviceName) {
+        if (this.streamNameOverride == null) {
+            this.streamTitle = normalizeStreamTitle(deviceName);
+            this.streamLabel = sanitizeStreamName(this.streamTitle);
+        }
+    }
+
+    private void captureFromAlsaDevice(String selector) throws Exception {
+        AlsaDevice device = AlsaDevice.resolve(AlsaDevice.Direction.CAPTURE, selector);
+        nameStreamAfterDevice(device.getName());
+        AudioFormat captureFormat = preferredCaptureFormat();
+        log("CONNECT", ANSI_BLUE, "Opening input device: " + device);
+        Process process = device.open(captureFormat);
+        this.pipeInputProcess = process;
+        try {
+            startAlsaLogger("INPUT-DEV", process);
+            log("INPUT-DEV", ANSI_CYAN,
+                    "capturing from " + device + " at " + describeAudioFormat(captureFormat) + " using arecord");
+            processRawInput(new AlsaDevice.CaptureStream(process, INPUT_DEVICE_STALL_TIMEOUT_MILLIS), captureFormat);
+        } finally {
+            this.pipeInputProcess = null;
+            process.destroy();
+            // Let the tool release the device before it is reopened.
+            process.waitFor(1000L, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void startAlsaLogger(String tag, Process process) {
+        Thread logger = new Thread(() -> {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (AlsaDevice.isNotableMessage(line)) {
+                        log(tag, ANSI_YELLOW, line);
+                    }
+                }
+            } catch (IOException ignored) {
+                // Stream closed.
+            }
+        }, "alsa-stderr");
+        logger.setDaemon(true);
+        logger.start();
+    }
+
+    private void captureFromInputDevice(String selector) throws Exception {
+        // Re-resolved on every attempt: after a USB re-plug the device may come back under a new index/card.
+        if (AlsaDevice.isBackendFor(AlsaDevice.Direction.CAPTURE)) {
+            captureFromAlsaDevice(selector);
+            return;
+        }
+        Mixer.Info mixerInfo = resolveInputMixerInfo(selector);
+        Mixer mixer = AudioSystem.getMixer(mixerInfo);
+        nameStreamAfterDevice(mixerInfo.getName());
+        AudioFormat captureFormat = preferredCaptureFormat();
 
         DataLine.Info lineInfo = new DataLine.Info(TargetDataLine.class, captureFormat);
         if (!mixer.isLineSupported(lineInfo)) {
@@ -2539,10 +2586,13 @@ public class StreamRecorder {
 
     private DeviceOutputSession openDeviceOutputSession(AudioFormat sourceFormat, AudioFormat clipOutputFormat) throws IOException {
         String selector = this.deviceOutputSelector;
+        AudioFormat lineFormat = devicePreferredFormat(clipOutputFormat);
+        if (AlsaDevice.isBackendFor(AlsaDevice.Direction.PLAYBACK)) {
+            return new DeviceOutputSession(new AlsaPlaybackSink(selector, lineFormat), lineFormat);
+        }
+
         Mixer.Info mixerInfo = resolveOutputMixerInfo(selector);
         Mixer mixer = AudioSystem.getMixer(mixerInfo);
-
-        AudioFormat lineFormat = devicePreferredFormat(clipOutputFormat);
         if (!isMixerSourceLineSupported(mixer, lineFormat)) {
             for (AudioFormat fallback : List.of(sourceFormat, clipOutputFormat)) {
                 if (isMixerSourceLineSupported(mixer, fallback)) {
@@ -2568,31 +2618,15 @@ public class StreamRecorder {
             log("DEV", ANSI_CYAN,
                     "playing on " + describeMixer(mixerInfo)
                             + " at " + describeAudioFormat(lineFormat));
-            return new DeviceOutputSession(line, lineFormat, mixerInfo);
+            return new DeviceOutputSession(new LineSink(line), lineFormat);
         } catch (LineUnavailableException lue) {
             throw new IOException("Unable to open selected output device: " + lue.getMessage(), lue);
         }
     }
 
     private void closeDeviceOutputSession(DeviceOutputSession session) {
-        if (session == null || session.line == null) {
-            return;
-        }
-
-        try {
-            session.line.drain();
-        } catch (Exception ignored) {
-            // Best effort during shutdown.
-        }
-        try {
-            session.line.stop();
-        } catch (Exception ignored) {
-            // Best effort during shutdown.
-        }
-        try {
-            session.line.close();
-        } catch (Exception ignored) {
-            // Best effort during shutdown.
+        if (session != null) {
+            session.sink.close();
         }
     }
 
@@ -2604,7 +2638,7 @@ public class StreamRecorder {
         AudioFormat targetFormat = session.format;
         try {
             if (audioFormatsEquivalent(sourceFormat, targetFormat)) {
-                session.line.write(audioData, 0, len);
+                session.sink.write(audioData, len);
                 return;
             }
 
@@ -2627,7 +2661,7 @@ public class StreamRecorder {
                 byte[] convertedBuffer = new byte[Math.max(1024, targetFormat.getFrameSize() * 256)];
                 int read;
                 while ((read = converted.read(convertedBuffer)) != -1) {
-                    session.line.write(convertedBuffer, 0, read);
+                    session.sink.write(convertedBuffer, read);
                 }
             }
         } catch (Exception deviceWriteException) {
@@ -3619,15 +3653,128 @@ public class StreamRecorder {
     }
 
     private static final class DeviceOutputSession {
-        private final SourceDataLine line;
+        private final DeviceSink sink;
         private final AudioFormat format;
-        @SuppressWarnings("unused")
-        private final Mixer.Info mixerInfo;
 
-        private DeviceOutputSession(SourceDataLine line, AudioFormat format, Mixer.Info mixerInfo) {
-            this.line = line;
+        private DeviceOutputSession(DeviceSink sink, AudioFormat format) {
+            this.sink = sink;
             this.format = format;
-            this.mixerInfo = mixerInfo;
+        }
+    }
+
+    private interface DeviceSink {
+        void write(byte[] data, int length) throws Exception;
+
+        /** Plays out what was written, then releases the device. */
+        void close();
+    }
+
+    private static final class LineSink implements DeviceSink {
+        private final SourceDataLine line;
+
+        private LineSink(SourceDataLine line) {
+            this.line = line;
+        }
+
+        @Override
+        public void write(byte[] data, int length) {
+            this.line.write(data, 0, length);
+        }
+
+        @Override
+        public void close() {
+            try {
+                this.line.drain();
+            } catch (Exception ignored) {
+                // Best effort during shutdown.
+            }
+            try {
+                this.line.stop();
+            } catch (Exception ignored) {
+                // Best effort during shutdown.
+            }
+            try {
+                this.line.close();
+            } catch (Exception ignored) {
+                // Best effort during shutdown.
+            }
+        }
+    }
+
+    /** Streams raw PCM to aplay, looking the device up again and restarting aplay if it exits. */
+    private final class AlsaPlaybackSink implements DeviceSink {
+        private final String selector;
+        private final AudioFormat format;
+        private Process process;
+        private long nextOpenAtMillis;
+
+        private AlsaPlaybackSink(String selector, AudioFormat format) throws IOException {
+            this.selector = selector;
+            this.format = format;
+            open();
+        }
+
+        private void open() throws IOException {
+            AlsaDevice device = AlsaDevice.resolve(AlsaDevice.Direction.PLAYBACK, this.selector);
+            try {
+                this.process = device.open(this.format);
+            } catch (InterruptedException interruptedException) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("interrupted while opening output device");
+            }
+            startAlsaLogger("DEV", this.process);
+            log("DEV", ANSI_CYAN,
+                    "playing on " + device + " at " + describeAudioFormat(this.format) + " using aplay");
+        }
+
+        @Override
+        public void write(byte[] data, int length) {
+            if (this.process == null) {
+                if (System.currentTimeMillis() < this.nextOpenAtMillis) {
+                    return;
+                }
+                try {
+                    open();
+                } catch (IOException openException) {
+                    retryLater(openException.getMessage());
+                    return;
+                }
+            }
+            try {
+                OutputStream stdin = this.process.getOutputStream();
+                stdin.write(data, 0, length);
+                stdin.flush();
+            } catch (IOException writeException) {
+                this.process.destroy();
+                this.process = null;
+                retryLater("aplay stopped (" + writeException.getMessage() + ")");
+            }
+        }
+
+        private void retryLater(String problem) {
+            this.nextOpenAtMillis = System.currentTimeMillis() + INPUT_DEVICE_RETRY_MAX_MILLIS;
+            log("DEV", ANSI_YELLOW, "output device unavailable: " + problem + "; retrying in "
+                    + INPUT_DEVICE_RETRY_MAX_MILLIS + " ms.");
+        }
+
+        @Override
+        public void close() {
+            if (this.process == null) {
+                return;
+            }
+            try {
+                this.process.getOutputStream().close();
+            } catch (IOException ignored) {
+                // Best effort during shutdown.
+            }
+            try {
+                if (!this.process.waitFor(1500L, TimeUnit.MILLISECONDS)) {
+                    this.process.destroy();
+                }
+            } catch (InterruptedException interruptedException) {
+                Thread.currentThread().interrupt();
+                this.process.destroy();
+            }
         }
     }
 }

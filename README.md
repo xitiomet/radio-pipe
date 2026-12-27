@@ -4,7 +4,7 @@ RadioPipe is a lightweight command-line recorder and signal cleanup tool for Ham
 
 Built for unattended logging, RadioPipe stores WAV clips in date-based folders and names each file with the stream title and timestamp for quick browsing. You can run multiple instances to the same output directory without conflicts as long as each stream name is unique. A few people have asked me why not just use SoX? Simple Answer? SoX isn't radio aware, radio-pipes features are built around audio coming from radio transmissions. This includes squelch tone decoding, de-emphasis filters, voice bandpass, and more.
 
-For those concerned that this project is coded in Java, the application does not require a java environment! radio-pipe is compiled using GraalVM's native-image, and i have provided binaries for windows, linux, and arm64 based devices like the raspberry pi. However this comes with a small price, --input-devs and --output-devs will not work on linux. This is due to an incompatibility with the native libaries. However you can get around this easily by using the JVM version, or using --pipe-input / --pipe-output with arecord or aplay. Or just plain --stdin
+For those concerned that this project is coded in Java, the application does not require a java environment! radio-pipe is compiled using GraalVM's native-image, and i have provided binaries for windows, linux, and arm64 based devices like the raspberry pi. On linux the native binary reaches sound devices through `arecord` and `aplay`, so install the `alsa-utils` package if you want to use --input-dev or --output-dev.
 
 ## Web interface (used with -w)
 ![](https://openstatic.org/projects/radio-pipe/radio-pipe-web.png)
@@ -168,6 +168,16 @@ The filtered signal is demodulated to mono before the gates and existing audio f
 
 The demodulated processing rate follows `--recording-sample-rate` (or `--sample-rate`, default 8000 Hz); it must be between 1000 Hz and the I/Q input rate. Audio is low-pass filtered before resampling, with a cutoff at 37.5% of that rate (3 kHz at 8 kHz). For the smoothest continuous raw output, set its `--stdout-rate` or `--pipe-output-rate` to the same rate. The channel bandwidth must be positive, below the input sample rate, and not so narrow that its filter exceeds 4095 taps.
 
+### Sound devices on Linux
+
+Java Sound does not work in the native Linux binary, so there `--input-devs`/`--output-devs` list devices with `arecord -l`/`aplay -l`, and `--input-dev`/`--output-dev` stream raw PCM through `arecord`/`aplay` (package `alsa-utils`). The JVM version does the same if Java Sound finds no devices. The options work the same way as on other systems, with a few extras:
+
+* `--input-dev-sample-rate`, `--input-dev-channels`, `--input-dev-bits` and `--input-dev-endian` are passed to `arecord`.
+* ALSA PCM names can be used as well as indexes and names, for example `--input-dev default`, `--output-dev pulse` or `--input-dev hw:1,0`. Run `arecord -L` or `aplay -L` to see them.
+* Listed devices use ALSA's `plughw`, which converts sample rates the hardware does not support. For I/Q input, choose a rate the device really supports; `arecord -D hw:1,0 --dump-hw-params` shows them.
+* If no devices are listed, check that your user is in the `audio` group.
+* If `aplay` stops, for example because the device was unplugged, it is restarted every 5 seconds until it works again.
+
 If the input device disappears (for example a loose USB connection) or stops delivering audio for 3 seconds, radio-pipe saves any clip in progress, closes the device, and keeps trying to reopen it (1 s, 2 s, 4 s, then every 5 s) until it returns. The device is looked up again on every attempt, so a name selector such as `--input-dev USB` is more reliable than an index, which can change after the device is re-plugged. The same retry applies if the device is not present when radio-pipe starts.
 
 pipe output example (launch process and send WAV clip stream to stdin):
@@ -285,7 +295,7 @@ RadioPipe uses one internal processing path regardless of whether audio comes fr
   * `--stdout` writes the finished clip to stdout as WAV
   * `--on-write` runs after a file clip is written
 9. In `--stdout --stdout-raw` mode, gated audio is emitted immediately as PCM instead of waiting for clip close. With `--stdout-pad`, the raw stdout path stays continuous by outputting silence during stalls or closed-gate periods.
-10. In `--output-dev` mode, gated audio is also emitted immediately to the selected hardware playback device (using Java Sound output mixers).
+10. In `--output-dev` mode, gated audio is also emitted immediately to the selected hardware playback device (using Java Sound output mixers, or `aplay` on Linux).
 11. In `--pipe-output` mode, each configured command is launched by RadioPipe and receives WAV clip payloads through stdin (repeat `--pipe-output` to fan out to multiple consumers).
 12. In `--pipe-output-raw` mode, those same pipe commands receive raw PCM stream data using the configured `--pipe-output-*` format flags.
 13. In `--pipe-input` mode, RadioPipe launches the configured command and treats that command's stdout as input audio; if the command exits, RadioPipe retries with backoff.
@@ -487,7 +497,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * --stdin-endian <ORDER> – raw stdin byte order: `little` or `big` (default matches --endian)
 * --stdin-unsigned – raw stdin encoding is unsigned PCM (default signed PCM)
 * --input-dejitter <MS> – input de-jitter buffer depth for bursty piped input (default `250`)
-* --input-dev <DEVICE> – read audio from a hardware input device (index from `--input-devs` or mixer name)
+* --input-dev <DEVICE> – read audio from a hardware input device (index from `--input-devs`, mixer name, or ALSA PCM name on Linux)
 * --input-devs – list available hardware input devices and exit
 * --input-dev-sample-rate <HZ> – input device capture sample rate in Hz (default matches `--sample-rate`)
 * --input-dev-channels <N> – input device capture channel count (default matches `--channels`, or 2 in IQ mode)
