@@ -168,6 +168,7 @@
   #listenInfo:empty { display: none; }
 
   .player-only .gates, .player-only .controls, .player-only #minimalBtn { display: none; }
+  .player-outputs .gates, .player-outputs #controls, .player-outputs #minimalBtn { display: none; }
 
   footer { margin-top: 18px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 </style>
@@ -350,10 +351,12 @@
 
   var wsUrl = resolveWsUrl();
   var app = document.getElementById('app');
-  // ?playeronly=true hides the gates, processing controls and pipe outputs
+  // ?playeronly=true hides the gates, processing controls and pipe outputs;
+  // ?playeroutputs=true does the same but keeps the pipe outputs
   function applyPlayerOnly() {
-    var playerOnly = new URLSearchParams(location.search).get('playeronly') === 'true';
-    app.classList.toggle('player-only', playerOnly);
+    var params = new URLSearchParams(location.search);
+    app.classList.toggle('player-only', params.get('playeronly') === 'true');
+    app.classList.toggle('player-outputs', params.get('playeroutputs') === 'true');
   }
   applyPlayerOnly();
   window.addEventListener('popstate', applyPlayerOnly);
