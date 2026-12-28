@@ -257,6 +257,24 @@ $ ./radio-pipe -u http://example.com:8000/stream.mp3 --api-websocket 9000 --mdns
 ```
 
 * The service is named after `--name`, or the stream name when `--name` is not given. If the stream name changes, the advertisement follows it. Names longer than 63 bytes are cut short.
+* The service points at this machine's host name. Some browsers show only one service per host, so RadioPipe can hide, or be hidden by, another web server on the same machine. Give `--mdns` a host name of its own to avoid that:
+
+  ```bash
+  $ ./radio-pipe -u http://example.com:8000/stream.mp3 --api-websocket 9000 --mdns shack-radio
+  ```
+
+  The web interface is then also reachable at `http://shack-radio.local:9000/`. This does not change the machine's own host name. Several instances on one machine can share a host name. If another machine already uses it, a number is added, such as `shack-radio-2`.
+* TXT records describe the instance, so a browser can tell RadioPipe apart from other web servers:
+
+  | Key         | Example | Meaning                                                             |
+  |-------------|---------|---------------------------------------------------------------------|
+  | `radiopipe` | `1.0`   | RadioPipe version                                                   |
+  | `srate`     | `44100` | Sample rate of the monitored audio in Hz                            |
+  | `channels`  | `2`     | Channel count of the monitored audio                                |
+  | `bitrate`   | `16`    | Bit depth of the monitored audio (always `16`, as audio is decoded to 16-bit) |
+  | `path`      | `/`     | Path of the web interface                                           |
+
+  `srate`, `channels` and `bitrate` describe the source as received (or demodulated, with I/Q input), not the recording format set with `-r`, `-c` and `-b`. They are left out until the source connects, and follow it if its format changes.
 * On Linux the service is registered through the Avahi daemon when it is running. Otherwise, and on other systems, RadioPipe uses its built-in JmDNS responder.
 * If another service already uses the name, a number is added to it, such as `K1ABC Repeater #2`. JmDNS does not do this for names that contain a dot, so give those instances different names.
 * The `--api-websocket` address must be reachable from other hosts, so `127.0.0.1:9000` is rejected.
@@ -555,7 +573,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * --gain <DB> – fixed post-gate gain in dB before recording/stdout (range `-60` to `+60`, default `0`)
 * --auto-gain – enable automatic post-gate boost toward target level (applies after gates, before recording/stdout)
 * --api-websocket, -w <[HOST:]PORT> – start embedded websocket API server and publish recorder events (example `0.0.0.0:9000`, or just `9000` to listen on all interfaces)
-* --mdns – advertise the `--api-websocket` server on the local network as an `_http._tcp` mDNS service named after the stream or `--name` (see [Advertising the web interface over mDNS](#advertising-the-web-interface-over-mdns))
+* --mdns [HOSTNAME] – advertise the `--api-websocket` server on the local network as an `_http._tcp` mDNS service named after the stream or `--name`, optionally under its own host name, such as `--mdns shack-radio` (see [Advertising the web interface over mDNS](#advertising-the-web-interface-over-mdns))
 * -n,--name <STREAM> – override stream name used in output filenames
 * -x,--on-write <PROGRAM> – optional script/program to run each time a WAV is
   written; if {wav} is omitted, the full WAV path is passed as argument 1

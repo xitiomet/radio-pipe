@@ -85,6 +85,7 @@ public class StreamRecorder {
     private volatile boolean running = true;
     private volatile String streamTitle;
     private volatile Consumer<String> streamNameListener;
+    private volatile Consumer<AudioFormat> audioFormatListener;
     private volatile String streamLabel;
     private volatile Integer requiredDcsCode;
     private volatile String requiredDcsLabel;
@@ -411,6 +412,11 @@ public class StreamRecorder {
         listener.accept(this.streamTitle);
     }
 
+    /** Sets a listener for the format audio is monitored in, called each time the source starts. */
+    public void setAudioFormatListener(Consumer<AudioFormat> listener) {
+        this.audioFormatListener = listener;
+    }
+
     public void setDeviceOutput(String deviceSelector) {
         if (isBlank(deviceSelector)) {
             this.deviceOutputEnabled = false;
@@ -681,7 +687,7 @@ public class StreamRecorder {
                     continue;
                 }
                 HttpURLConnection conn = (HttpURLConnection) streamUrl.openConnection();
-                conn.setRequestProperty("User-Agent", "radio-pipe/1.0");
+                conn.setRequestProperty("User-Agent", "radio-pipe/" + BuildInfo.VERSION);
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(15000);
                 conn.connect();
@@ -1139,6 +1145,10 @@ public class StreamRecorder {
             logBandPassConfiguration();
             logVoiceFilterConfiguration();
             logGainConfiguration();
+            Consumer<AudioFormat> formatListener = this.audioFormatListener;
+            if (formatListener != null) {
+                formatListener.accept(processingFormat);
+            }
             processStream(din, processingFormat, activeOutputFormat);
         }
     }

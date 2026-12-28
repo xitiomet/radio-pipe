@@ -49,7 +49,7 @@ final class RadioPipeClient extends WebSocketClient {
     private boolean audioEnded;
 
     RadioPipeClient(URI uri, Consumer<String> streamNameListener) {
-        super(uri, new Draft_6455(), Map.of("User-Agent", "radio-pipe/1.0"), CONNECT_TIMEOUT_MILLIS);
+        super(uri, new Draft_6455(), Map.of("User-Agent", "radio-pipe/" + BuildInfo.VERSION), CONNECT_TIMEOUT_MILLIS);
         this.streamNameListener = streamNameListener;
         setDaemon(true);
         setConnectionLostTimeout(CONNECTION_LOST_TIMEOUT_SECONDS);

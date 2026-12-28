@@ -184,8 +184,8 @@ public class RadioPipeMain
             .desc("Enable automatic post-gate gain boost toward a target level").build());
         options.addOption(Option.builder("w").longOpt("api-websocket").hasArg().argName("[HOST:]PORT")
             .desc("Enable websocket API server at host:port, or just port to listen on all interfaces (example: 9000 or 127.0.0.1:9000)").build());
-        options.addOption(Option.builder().longOpt("mdns")
-            .desc("Advertise the --api-websocket server on the local network as an _http._tcp mDNS service named after the stream (or --name)").build());
+        options.addOption(Option.builder().longOpt("mdns").hasArg().optionalArg(true).argName("HOSTNAME")
+            .desc("Advertise the --api-websocket server on the local network as an _http._tcp mDNS service named after the stream (or --name); HOSTNAME overrides this machine's mDNS host name (example: shack-radio)").build());
 
         try {
             cmd = parser.parse(options, args);
@@ -475,6 +475,14 @@ public class RadioPipeMain
             if (advertiseMdns && isBlank(apiWebSocketBinding)) {
                 throw new ParseException("--mdns requires --api-websocket (example: -w 9000 --mdns)");
             }
+            String mdnsHostname = null;
+            if (cmd.getOptionValue("mdns") != null) {
+                try {
+                    mdnsHostname = MdnsAdvertiser.toHostLabel(cmd.getOptionValue("mdns"));
+                } catch (IllegalArgumentException e) {
+                    throw new ParseException(e.getMessage());
+                }
+            }
 
             if (!isBlank(apiWebSocketBinding)) {
                 InetSocketAddress bindAddress = parseApiWebSocketAddress(apiWebSocketBinding);
@@ -484,7 +492,7 @@ public class RadioPipeMain
                 }
                 apiWebSocketServer = new ApiWebSocketServer(bindAddress);
                 if (advertiseMdns) {
-                    mdnsAdvertiser = new MdnsAdvertiser(bindAddress);
+                    mdnsAdvertiser = new MdnsAdvertiser(bindAddress, mdnsHostname);
                     apiWebSocketServer.setStartListener(mdnsAdvertiser::start);
                 }
                 apiWebSocketServer.start();
@@ -728,6 +736,7 @@ public class RadioPipeMain
                 } else {
                     mdnsAdvertiser.setName(streamNameOverride);
                 }
+                recorder.setAudioFormatListener(mdnsAdvertiser::setAudioFormat);
             }
             if (pttPin != null) {
                 recorder.setPttPin(GpioPin.openInput(pttPin, pttActiveHigh));

@@ -4,32 +4,38 @@ import javax.jmdns.JmDNS;
 import javax.jmdns.ServiceInfo;
 import java.io.IOException;
 import java.net.BindException;
-import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.NetworkInterface;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** Publishes the service with JmDNS, using one responder per network address. */
 final class JmdnsBackend implements MdnsAdvertiser.Backend {
 
+    private final String hostname;
+
+    /** hostname is the mDNS host label to announce; null uses this machine's name. */
+    JmdnsBackend(String hostname) {
+        this.hostname = hostname;
+    }
+
     @Override
-    public MdnsAdvertiser.Published publish(InetSocketAddress listener, String name) throws IOException {
-        Set<InetAddress> addresses = addressesFor(listener.getAddress());
+    public MdnsAdvertiser.Published publish(InetSocketAddress listener, String name, Map<String, String> txt)
+            throws IOException {
+        Set<InetAddress> addresses = MdnsAdvertiser.addressesFor(listener.getAddress());
         Publication publication = new Publication(listener.getAddress(), addresses);
         try {
-            String hostname = localHostname();
+            String host = (this.hostname != null) ? this.hostname : localHostname();
             for (InetAddress address : addresses) {
-                JmDNS responder = JmDNS.create(address, hostname);
+                JmDNS responder = JmDNS.create(address, host);
                 publication.responders.add(responder);
                 // JmDNS splits names at unescaped dots, turning "146.52 MHz" into two labels.
                 publication.service = ServiceInfo.create(MdnsAdvertiser.SERVICE_TYPE + ".local.",
-                        name.replace(".", "\\."), listener.getPort(), 0, 0, MdnsAdvertiser.TXT);
+                        name.replace(".", "\\."), listener.getPort(), 0, 0, txt);
                 responder.registerService(publication.service);
             }
             return publication;
@@ -57,29 +63,6 @@ final class JmdnsBackend implements MdnsAdvertiser.Backend {
         }
     }
 
-    private static Set<InetAddress> addressesFor(InetAddress bound) throws IOException {
-        if (!bound.isAnyLocalAddress()) {
-            return Set.of(bound);
-        }
-        boolean ipv4Only = bound instanceof Inet4Address;
-        Set<InetAddress> addresses = new HashSet<>();
-        for (NetworkInterface networkInterface : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-            if (!networkInterface.isUp() || networkInterface.isLoopback() || !networkInterface.supportsMulticast()) {
-                continue;
-            }
-            for (InetAddress address : Collections.list(networkInterface.getInetAddresses())) {
-                if (!address.isLoopbackAddress() && !address.isLinkLocalAddress()
-                        && (!ipv4Only || address instanceof Inet4Address)) {
-                    addresses.add(address);
-                }
-            }
-        }
-        if (addresses.isEmpty()) {
-            throw new IOException("No multicast-capable network interface is available for mDNS");
-        }
-        return addresses;
-    }
-
     private static final class Publication implements MdnsAdvertiser.Published {
         private final InetAddress bound;
         private final Set<InetAddress> addresses;
@@ -100,7 +83,7 @@ final class JmdnsBackend implements MdnsAdvertiser.Backend {
         public boolean isActive() {
             // Each responder is tied to its address, so a new DHCP lease or interface needs new ones.
             try {
-                return addressesFor(this.bound).equals(this.addresses);
+                return MdnsAdvertiser.addressesFor(this.bound).equals(this.addresses);
             } catch (IOException e) {
                 return false;
             }

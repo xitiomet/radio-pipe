@@ -12,11 +12,15 @@ import org.freedesktop.dbus.types.UInt16;
 import org.freedesktop.dbus.types.UInt32;
 
 import java.io.IOException;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /** Publishes the service through the system Avahi daemon over D-Bus. */
@@ -29,7 +33,12 @@ final class AvahiBackend implements MdnsAdvertiser.Backend {
     private static final int GROUP_REGISTERING = 1;
     private static final int GROUP_ESTABLISHED = 2;
     private static final int GROUP_COLLISION = 3;
-    private static final long PUBLISH_NO_REVERSE = 16;
+    private static final long PUBLISH_UNIQUE = 1;
+    private static final long PUBLISH_ALLOW_MULTIPLE = 8;
+    private static final int DNS_CLASS_IN = 1;
+    private static final int DNS_TYPE_A = 1;
+    private static final int DNS_TYPE_AAAA = 28;
+    private static final long ADDRESS_TTL_SECONDS = 120;
     private static final int IF_UNSPEC = -1;
     private static final int PROTO_UNSPEC = -1;
     private static final int MAX_RENAMES = 10;
@@ -62,15 +71,24 @@ final class AvahiBackend implements MdnsAdvertiser.Backend {
         void AddService(int iface, int protocol, UInt32 flags, String name, String type, String domain, String host,
                         UInt16 port, List<byte[]> txt);
 
-        void AddAddress(int iface, int protocol, UInt32 flags, String name, String address);
+        void AddRecord(int iface, int protocol, UInt32 flags, String name, UInt16 dnsClass, UInt16 dnsType, UInt32 ttl,
+                       byte[] data);
+    }
+
+    private final String hostname;
+
+    /** hostname is the mDNS host label to announce; null uses Avahi's own. */
+    AvahiBackend(String hostname) {
+        this.hostname = hostname;
     }
 
     @Override
-    public MdnsAdvertiser.Published publish(InetSocketAddress listener, String name) throws IOException {
+    public MdnsAdvertiser.Published publish(InetSocketAddress listener, String name, Map<String, String> txt)
+            throws IOException {
         DBusConnection connection = connect();
         boolean published = false;
         try {
-            Publication publication = register(connection, listener, name);
+            Publication publication = register(connection, listener, name, txt);
             published = true;
             return publication;
         } catch (DBusException | DBusExecutionException e) {
@@ -106,30 +124,33 @@ final class AvahiBackend implements MdnsAdvertiser.Backend {
         return connection;
     }
 
-    private static Publication register(DBusConnection connection, InetSocketAddress listener, String requestedName)
-            throws DBusException, IOException {
+    private Publication register(DBusConnection connection, InetSocketAddress listener, String requestedName,
+                                 Map<String, String> txt) throws DBusException, IOException {
         Server server = connection.getRemoteObject(AVAHI, "/", Server.class);
         EntryGroup group = connection.getRemoteObject(AVAHI, server.EntryGroupNew().getPath(), EntryGroup.class);
         InetAddress bound = listener.getAddress();
         String name = requestedName;
-        // A specific bind address gets its own host name so clients don't resolve the host's other addresses.
-        String hostLabel = bound.isAnyLocalAddress() ? null
-                : server.GetHostName() + "-radio-pipe-" + listener.getPort();
+        String hostLabel = hostLabelFor(bound, listener.getPort(), server.GetHostName());
+        // Avahi only publishes addresses for its own host name.
+        Set<InetAddress> addresses = (hostLabel == null) ? null : MdnsAdvertiser.addressesFor(bound);
         String domain = server.GetDomainName();
-        List<byte[]> txt = new ArrayList<>();
-        MdnsAdvertiser.TXT.forEach((key, value) -> txt.add((key + "=" + value).getBytes(StandardCharsets.UTF_8)));
+        List<byte[]> txtEntries = new ArrayList<>();
+        txt.forEach((key, value) -> txtEntries.add((key + "=" + value).getBytes(StandardCharsets.UTF_8)));
 
         for (int attempt = 0; ; attempt++) {
             int state;
+            boolean nameCollided = true;
+            boolean hostCollided = hostLabel != null;
+            boolean hostAdded = false;
             try {
                 String host = "";
                 if (hostLabel != null) {
                     host = hostLabel + "." + domain;
-                    group.AddAddress(IF_UNSPEC, PROTO_UNSPEC, new UInt32(PUBLISH_NO_REVERSE), host,
-                            bound.getHostAddress());
+                    addAddresses(group, host, bound, addresses);
                 }
+                hostAdded = true;
                 group.AddService(IF_UNSPEC, PROTO_UNSPEC, new UInt32(0), name, MdnsAdvertiser.SERVICE_TYPE, "", host,
-                        new UInt16(listener.getPort()), txt);
+                        new UInt16(listener.getPort()), txtEntries);
                 group.Commit();
                 state = awaitSettled(group);
             } catch (DBusExecutionException e) {
@@ -138,19 +159,45 @@ final class AvahiBackend implements MdnsAdvertiser.Backend {
                     throw e;
                 }
                 state = GROUP_COLLISION;
+                nameCollided = hostAdded;
+                hostCollided = !hostAdded;
             }
             if (state == GROUP_ESTABLISHED) {
-                return new Publication(connection, group, name);
+                return new Publication(connection, group, name, bound, addresses);
             }
             if (state != GROUP_COLLISION || attempt >= MAX_RENAMES) {
                 throw new IOException("Avahi could not register \"" + name + "\" (entry group state " + state + ")");
             }
             // Avahi suggests "name #2" and "host-2" style alternatives.
-            name = server.GetAlternativeServiceName(name);
-            if (hostLabel != null) {
+            if (nameCollided) {
+                name = server.GetAlternativeServiceName(name);
+            }
+            if (hostCollided) {
                 hostLabel = server.GetAlternativeHostName(hostLabel);
             }
             group.Reset();
+        }
+    }
+
+    /** The host label to register addresses under, or null to use the one Avahi already publishes. */
+    private String hostLabelFor(InetAddress bound, int port, String avahiHostname) {
+        if (bound.isAnyLocalAddress()) {
+            return (this.hostname == null || this.hostname.equalsIgnoreCase(avahiHostname)) ? null : this.hostname;
+        }
+        // A specific bind address gets its own host name so clients don't resolve the host's other addresses.
+        return (this.hostname != null) ? this.hostname : avahiHostname + "-radio-pipe-" + port;
+    }
+
+    private static void addAddresses(EntryGroup group, String host, InetAddress bound, Set<InetAddress> addresses)
+            throws IOException {
+        // AddAddress would reject a host name that another instance on this machine already uses.
+        UInt32 flags = new UInt32(PUBLISH_UNIQUE | PUBLISH_ALLOW_MULTIPLE);
+        for (InetAddress address : addresses) {
+            // Each network is only told about the address that is reachable from it.
+            NetworkInterface owner = bound.isAnyLocalAddress() ? NetworkInterface.getByInetAddress(address) : null;
+            group.AddRecord(owner == null ? IF_UNSPEC : owner.getIndex(), PROTO_UNSPEC, flags, host,
+                    new UInt16(DNS_CLASS_IN), new UInt16(address instanceof Inet4Address ? DNS_TYPE_A : DNS_TYPE_AAAA),
+                    new UInt32(ADDRESS_TTL_SECONDS), address.getAddress());
         }
     }
 
@@ -185,11 +232,17 @@ final class AvahiBackend implements MdnsAdvertiser.Backend {
         private final DBusConnection connection;
         private final EntryGroup group;
         private final String name;
+        private final InetAddress bound;
+        private final Set<InetAddress> addresses;
 
-        private Publication(DBusConnection connection, EntryGroup group, String name) {
+        /** addresses are the ones registered for the host name, or null when Avahi maintains them itself. */
+        private Publication(DBusConnection connection, EntryGroup group, String name, InetAddress bound,
+                            Set<InetAddress> addresses) {
             this.connection = connection;
             this.group = group;
             this.name = name;
+            this.bound = bound;
+            this.addresses = addresses;
         }
 
         @Override
@@ -200,9 +253,10 @@ final class AvahiBackend implements MdnsAdvertiser.Backend {
         @Override
         public boolean isActive() {
             try {
-                return this.connection.isConnected() && this.group.GetState() == GROUP_ESTABLISHED;
-            } catch (DBusExecutionException e) {
-                // A restarted daemon no longer knows the group.
+                return this.connection.isConnected() && this.group.GetState() == GROUP_ESTABLISHED
+                        && (this.addresses == null || MdnsAdvertiser.addressesFor(this.bound).equals(this.addresses));
+            } catch (DBusExecutionException | IOException e) {
+                // A restarted daemon no longer knows the group, or the network is down.
                 return false;
             }
         }
