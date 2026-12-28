@@ -146,6 +146,24 @@
       ]
     },
     {
+      "type": "com.sun.security.auth.module.UnixSystem",
+      "jniAccessible": true,
+      "fields": [
+        {
+          "name": "gid"
+        },
+        {
+          "name": "groups"
+        },
+        {
+          "name": "uid"
+        },
+        {
+          "name": "username"
+        }
+      ]
+    },
+    {
       "type": "float[]",
       "serializable": true
     },
@@ -181,6 +199,44 @@
     },
     {
       "type": "javazoom.spi.mpeg.sampled.file.MpegAudioFileReader"
+    },
+    {
+      "type": "org.freedesktop.dbus.connections.base.GlobalHandler"
+    },
+    {
+      "type": "org.freedesktop.dbus.exceptions.DBusExecutionException",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": [
+            "java.lang.String"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "org.freedesktop.dbus.interfaces.DBus$NameAcquired",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": [
+            "java.lang.String",
+            "java.lang.String"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "org.freedesktop.dbus.interfaces.Introspectable"
+    },
+    {
+      "type": "org.freedesktop.dbus.interfaces.Peer"
+    },
+    {
+      "type": "org.freedesktop.dbus.interfaces.Properties"
+    },
+    {
+      "type": "org.freedesktop.dbus.transport.jre.NativeTransportProvider"
     },
     {
       "type": "org.openstatic.RadioPipeMain",
@@ -575,6 +631,27 @@
     },
     {
       "type": "sun.util.resources.cldr.TimeZoneNames_en_US"
+    },
+    {
+      "type": {
+        "proxy": [
+          "org.freedesktop.dbus.interfaces.DBus"
+        ]
+      }
+    },
+    {
+      "type": {
+        "proxy": [
+          "org.openstatic.AvahiBackend$EntryGroup"
+        ]
+      }
+    },
+    {
+      "type": {
+        "proxy": [
+          "org.openstatic.AvahiBackend$Server"
+        ]
+      }
     }
   ],
   "serialization": [

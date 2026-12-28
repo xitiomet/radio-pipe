@@ -106,6 +106,7 @@ public final class ApiWebSocketServer extends WebSocketServer {
     }
 
     private volatile CommandHandler commandHandler;
+    private volatile Runnable startListener;
 
     public ApiWebSocketServer(InetSocketAddress bindAddress) {
         // Draft_6455 handles WebSocket upgrades; StaticHttpDraft picks up plain HTTP GETs.
@@ -115,6 +116,11 @@ public final class ApiWebSocketServer extends WebSocketServer {
 
     public void setCommandHandler(CommandHandler commandHandler) {
         this.commandHandler = commandHandler;
+    }
+
+    /** Sets a callback for when the server is bound and accepting connections; set it before {@link #start()}. */
+    public void setStartListener(Runnable startListener) {
+        this.startListener = startListener;
     }
 
     @Override
@@ -278,6 +284,10 @@ public final class ApiWebSocketServer extends WebSocketServer {
 
     @Override
     public void onStart() {
+        Runnable listener = this.startListener;
+        if (listener != null) {
+            listener.run();
+        }
     }
 
     public void publishEvent(String event) {

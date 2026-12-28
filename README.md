@@ -248,6 +248,22 @@ $ ./radio-pipe \
 
 See `websocket.MD` for event details and examples. Open `http://<host>:9000/` in a browser for a live dashboard showing the stream name, gate states, and VU meters, with a **Listen** button to hear the gated output or raw input live. Click the minimal view icon next to **Listen** or add `?playeronly=true` to the URL to hide the gates, processing controls and pipe outputs, keeping the header, **Listen** controls and VU meters. Add `?playeroutputs=true` instead for the same view with the pipe outputs section kept. This only changes what the page displays; it does not restrict access to the WebSocket commands. Add `zoomLevel=<number>` to scale the page (`1` is normal size, `1.5` is 150%); it can be combined with the other parameters, e.g. `?playeronly=true&zoomLevel=1.5`. The fullscreen icon is available in all views.
 
+### Advertising the web interface over mDNS
+
+Add `--mdns` to `--api-websocket` to make the web interface discoverable on the local network as an `_http._tcp` (DNS-SD/Bonjour) service:
+
+```bash
+$ ./radio-pipe -u http://example.com:8000/stream.mp3 --api-websocket 9000 --mdns --name "K1ABC Repeater"
+```
+
+* The service is named after `--name`, or the stream name when `--name` is not given. If the stream name changes, the advertisement follows it. Names longer than 63 bytes are cut short.
+* On Linux the service is registered through the Avahi daemon when it is running. Otherwise, and on other systems, RadioPipe uses its built-in JmDNS responder.
+* If another service already uses the name, a number is added to it, such as `K1ABC Repeater #2`. JmDNS does not do this for names that contain a dot, so give those instances different names.
+* The `--api-websocket` address must be reachable from other hosts, so `127.0.0.1:9000` is rejected.
+* If advertising fails, for example because the network is not up yet, it is retried every minute. The advertisement is withdrawn on exit.
+
+To list advertised services, run `avahi-browse -rt _http._tcp` on Linux or `dns-sd -B _http._tcp` on macOS.
+
 ### Tuning in to another RadioPipe
 
 Point `--url` at the `--api-websocket` address of another instance to use its output as your input:
@@ -486,7 +502,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * **Raspberry Pi GPIO**: `--gpio-ptt-high` or `--gpio-ptt-low`, `--gpio-cos-high` or `--gpio-cos-low`
 * **Post-gate processing**: `--deemphasis`, `--band-pass`, `--voice-filter`, `--gain`, `--auto-gain`
 * **Naming/automation**: `-n`, `-x`
-* **WebSocket API**: `--api-websocket`
+* **WebSocket API**: `--api-websocket`, `--mdns`
 * **Troubleshooting**: `--debug`
 
 * -u,--url <URL> – stream URL to capture, or the `http(s)://` / `ws(s)://` address of another RadioPipe `--api-websocket` server (mutually exclusive with --stdin)
@@ -539,6 +555,7 @@ Use this section as a full reference. If you are skimming, start with the quick 
 * --gain <DB> – fixed post-gate gain in dB before recording/stdout (range `-60` to `+60`, default `0`)
 * --auto-gain – enable automatic post-gate boost toward target level (applies after gates, before recording/stdout)
 * --api-websocket, -w <[HOST:]PORT> – start embedded websocket API server and publish recorder events (example `0.0.0.0:9000`, or just `9000` to listen on all interfaces)
+* --mdns – advertise the `--api-websocket` server on the local network as an `_http._tcp` mDNS service named after the stream or `--name` (see [Advertising the web interface over mDNS](#advertising-the-web-interface-over-mdns))
 * -n,--name <STREAM> – override stream name used in output filenames
 * -x,--on-write <PROGRAM> – optional script/program to run each time a WAV is
   written; if {wav} is omitted, the full WAV path is passed as argument 1

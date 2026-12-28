@@ -23,6 +23,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -83,6 +84,7 @@ public class StreamRecorder {
     private final String streamNameOverride;
     private volatile boolean running = true;
     private volatile String streamTitle;
+    private volatile Consumer<String> streamNameListener;
     private volatile String streamLabel;
     private volatile Integer requiredDcsCode;
     private volatile String requiredDcsLabel;
@@ -401,6 +403,12 @@ public class StreamRecorder {
 
     public void setApiWebSocketServer(ApiWebSocketServer apiWebSocketServer) {
         this.apiWebSocketServer = apiWebSocketServer;
+    }
+
+    /** Reports the current stream name to the listener now, and again whenever it may have changed. */
+    public void setStreamNameListener(Consumer<String> listener) {
+        this.streamNameListener = listener;
+        listener.accept(this.streamTitle);
     }
 
     public void setDeviceOutput(String deviceSelector) {
@@ -884,8 +892,7 @@ public class StreamRecorder {
 
     private void nameStreamAfterDevice(String deviceName) {
         if (this.streamNameOverride == null) {
-            this.streamTitle = normalizeStreamTitle(deviceName);
-            this.streamLabel = sanitizeStreamName(this.streamTitle);
+            setStreamTitle(normalizeStreamTitle(deviceName));
         }
     }
 
@@ -3432,8 +3439,7 @@ public class StreamRecorder {
 
     private void updateStreamLabel(HttpURLConnection conn) {
         if (this.streamNameOverride != null) {
-            this.streamTitle = normalizeStreamTitle(this.streamNameOverride);
-            this.streamLabel = sanitizeStreamName(this.streamTitle);
+            setStreamTitle(normalizeStreamTitle(this.streamNameOverride));
             return;
         }
         String headerName = firstNonBlank(
@@ -3441,14 +3447,21 @@ public class StreamRecorder {
                 conn.getHeaderField("x-audiocast-name"),
                 conn.getHeaderField("ice-name"),
                 streamUrl.getPath());
-        this.streamTitle = normalizeStreamTitle(headerName);
-        this.streamLabel = sanitizeStreamName(this.streamTitle);
+        setStreamTitle(normalizeStreamTitle(headerName));
     }
 
     private void updateStreamLabel(String remoteStreamName) {
         if (this.streamNameOverride == null && !remoteStreamName.equals(this.streamTitle)) {
-            this.streamTitle = remoteStreamName;
-            this.streamLabel = sanitizeStreamName(remoteStreamName);
+            setStreamTitle(remoteStreamName);
+        }
+    }
+
+    private void setStreamTitle(String title) {
+        this.streamTitle = title;
+        this.streamLabel = sanitizeStreamName(title);
+        Consumer<String> listener = this.streamNameListener;
+        if (listener != null) {
+            listener.accept(title);
         }
     }
 

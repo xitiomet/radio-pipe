@@ -30,6 +30,7 @@ public class RadioPipeMain
         ErrorReporter.installUncaughtHandler();
         CommandLine cmd = null;
         ApiWebSocketServer apiWebSocketServer = null;
+        MdnsAdvertiser mdnsAdvertiser = null;
         Options options = new Options();
         CommandLineParser parser = new DefaultParser();
 
@@ -183,6 +184,8 @@ public class RadioPipeMain
             .desc("Enable automatic post-gate gain boost toward a target level").build());
         options.addOption(Option.builder("w").longOpt("api-websocket").hasArg().argName("[HOST:]PORT")
             .desc("Enable websocket API server at host:port, or just port to listen on all interfaces (example: 9000 or 127.0.0.1:9000)").build());
+        options.addOption(Option.builder().longOpt("mdns")
+            .desc("Advertise the --api-websocket server on the local network as an _http._tcp mDNS service named after the stream (or --name)").build());
 
         try {
             cmd = parser.parse(options, args);
@@ -468,9 +471,22 @@ public class RadioPipeMain
                         : "--on-write requires file recording; provide -o when using --stdout");
             }
 
+            boolean advertiseMdns = cmd.hasOption("mdns");
+            if (advertiseMdns && isBlank(apiWebSocketBinding)) {
+                throw new ParseException("--mdns requires --api-websocket (example: -w 9000 --mdns)");
+            }
+
             if (!isBlank(apiWebSocketBinding)) {
                 InetSocketAddress bindAddress = parseApiWebSocketAddress(apiWebSocketBinding);
+                if (advertiseMdns && (bindAddress.isUnresolved() || bindAddress.getAddress().isLoopbackAddress())) {
+                    throw new ParseException("--mdns requires an --api-websocket address that other hosts can reach, not "
+                            + bindAddress.getHostString());
+                }
                 apiWebSocketServer = new ApiWebSocketServer(bindAddress);
+                if (advertiseMdns) {
+                    mdnsAdvertiser = new MdnsAdvertiser(bindAddress);
+                    apiWebSocketServer.setStartListener(mdnsAdvertiser::start);
+                }
                 apiWebSocketServer.start();
                 System.err.println("startup: websocket api = ws://"
                         + bindAddress.getHostString()
@@ -706,6 +722,13 @@ public class RadioPipeMain
                     handleWebSocketCommand(commandRecorder, commandApiWebSocketServer, command, payload, commandDeemphasisTau);
                 });
             }
+            if (mdnsAdvertiser != null) {
+                if (isBlank(streamNameOverride)) {
+                    recorder.setStreamNameListener(mdnsAdvertiser::setName);
+                } else {
+                    mdnsAdvertiser.setName(streamNameOverride);
+                }
+            }
             if (pttPin != null) {
                 recorder.setPttPin(GpioPin.openInput(pttPin, pttActiveHigh));
                 System.err.println("startup: PTT gate on GPIO " + pttPin + " (open while " + (pttActiveHigh ? "high" : "low") + ")");
@@ -716,6 +739,7 @@ public class RadioPipeMain
                 System.err.println("startup: COS output on GPIO " + cosPin + " (" + (cosActiveHigh ? "high" : "low") + " while all gates are open)");
             }
             final ApiWebSocketServer shutdownApiWebSocketServer = apiWebSocketServer;
+            final MdnsAdvertiser shutdownMdnsAdvertiser = mdnsAdvertiser;
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 recorder.stop();
                 if (shutdownCosPin != null) {
@@ -724,6 +748,9 @@ public class RadioPipeMain
                     } catch (IOException e) {
                         System.err.println("COS pin GPIO " + shutdownCosPin.getPin() + " could not be released: " + e);
                     }
+                }
+                if (shutdownMdnsAdvertiser != null) {
+                    shutdownMdnsAdvertiser.close();
                 }
                 if (shutdownApiWebSocketServer != null) {
                     shutdownApiWebSocketServer.shutdownQuietly();
@@ -737,6 +764,9 @@ public class RadioPipeMain
         } catch (Exception e) {
             ErrorReporter.reportFatal("fatal", e);
         } finally {
+            if (mdnsAdvertiser != null) {
+                mdnsAdvertiser.close();
+            }
             if (apiWebSocketServer != null) {
                 apiWebSocketServer.shutdownQuietly();
             }

@@ -60,6 +60,21 @@
       <artifactId>json</artifactId>
       <version>20251224</version>
     </dependency>
+    <dependency>
+      <groupId>org.jmdns</groupId>
+      <artifactId>jmdns</artifactId>
+      <version>3.5.9</version>
+    </dependency>
+    <dependency>
+      <groupId>com.github.hypfvieh</groupId>
+      <artifactId>dbus-java-core</artifactId>
+      <version>5.2.2</version>
+    </dependency>
+    <dependency>
+      <groupId>com.github.hypfvieh</groupId>
+      <artifactId>dbus-java-transport-native-unixsocket</artifactId>
+      <version>5.2.2</version>
+    </dependency>
     <!--
     MP3 decoding libraries (mp3spi/tritonus) are useful when the JVM does not
     already contain an MP3 provider.  They were removed from the POM because
